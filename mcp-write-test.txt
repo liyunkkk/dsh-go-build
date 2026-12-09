@@ -1,0 +1,3 @@
+GitHub MCP write test
+Created: 2026-12-09
+Purpose: verify create, update, read, and delete permissions.
