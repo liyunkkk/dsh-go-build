@@ -1,0 +1,6 @@
+{
+  "work-only": {
+    "app/lib/speech/voice_source.dart": "f17024d77e628b2ad5fed764b0d6488608662d848db84ebad5fc2daebc711e88",
+    "app/lib/diagnostics/diagnostics_channel.dart": "0ddc68345c6b271f63af885443bac7ac30963349c6626eb137b59b147219a384"
+  }
+}
