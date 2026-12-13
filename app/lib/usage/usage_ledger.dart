@@ -1,7 +1,7 @@
 // Anonymous usage statistics, the part without Flutter: what one local day
 // counts, which past days are due, and the request body of contracts v1–v3
 // (`POST /api/usage/v1`, services/share-worker/src/usage.ts; the rules are in
-// docs/design/share-links.md §15). Nothing here leaves the phone except
+// docs/design/sharing.md). Nothing here leaves the phone except
 // through [usagePayload], whose keys are fixed.
 
 import 'dart:convert';
@@ -25,20 +25,12 @@ enum UsageCount {
   /// Generation requests sent.
   gen,
 
-  /// v3: messages the person sent in the tavern (typed, a quick reply, or
-  /// calling on a character in a group). Regenerating, continuing and
-  /// 帮我写 are not messages.
-  tavern,
-
-  /// v3: times the companion room was opened.
-  room,
-
   /// v3: voice calls that got through (the microphone was on).
   call,
 }
 
 /// The counts contract v3 added; v1 and v2 bodies leave them out.
-const usageCountsV3 = {UsageCount.tavern, UsageCount.room, UsageCount.call};
+const usageCountsV3 = {UsageCount.call};
 
 /// The newest contract this app speaks.
 const usageContract = 3;
@@ -61,14 +53,16 @@ final usageCountKeys = {
 
 /// The keys of its `counts` in v3: all of [UsageCount], the plugin gauge,
 /// and the day's input and output tokens.
-final usageCountKeysV3 = {...usageCountKeys, for (final c in usageCountsV3) c.name, 'tok_in', 'tok_out'};
+// The v3 endpoint requires these legacy wire keys even when their features are absent.
+const _retiredV3Limits = {'tavern': 5000, 'room': 1000};
+final usageCountKeysV3 = {...usageCountKeys, ..._retiredV3Limits.keys, for (final c in usageCountsV3) c.name, 'tok_in', 'tok_out'};
 
 /// The share host's ceiling per day and key; a count above it is sent as it.
 const usageCountLimits = {'turns': 5000, 'voice': 2000, 'phone': 2000, 'share': 1000, 'gen': 1000, 'plugins': 500};
 
 /// v3's further ceilings. Tokens run high: a long chat sends its whole
 /// context with every call.
-const usageCountLimitsV3 = {'tavern': 5000, 'room': 1000, 'call': 500, 'tok_in': 2000000000, 'tok_out': 200000000};
+const usageCountLimitsV3 = {..._retiredV3Limits, 'call': 500, 'tok_in': 2000000000, 'tok_out': 200000000};
 
 /// ABIs the share host takes.
 const usageAbis = {'arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86'};
@@ -341,13 +335,17 @@ Map<String, Object> usagePayload({
       for (final c in UsageCount.values)
         if (v >= 3 || !usageCountsV3.contains(c)) c.name: capped(c.name, record[c]),
       'plugins': capped('plugins', record.plugins),
-      if (v >= 3) ...{'tok_in': capped('tok_in', record.tokensIn), 'tok_out': capped('tok_out', record.tokensOut)},
+      if (v >= 3) ...{
+        for (final key in _retiredV3Limits.keys) key: 0,
+        'tok_in': capped('tok_in', record.tokensIn),
+        'tok_out': capped('tok_out', record.tokensOut),
+      },
     },
   };
 }
 
 /// What the share host would object to in [body] at [now], by the rules of
-/// docs/design/share-links.md §15: the field's name, or null when it takes
+/// docs/design/sharing.md: the field's name, or null when it takes
 /// it. A body it would refuse is never sent.
 String? usageProblem(Map<String, Object?> body, DateTime now) {
   bool matches(Object? v, String pattern) => v is String && RegExp(pattern).hasMatch(v);

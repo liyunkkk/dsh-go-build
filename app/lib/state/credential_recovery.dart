@@ -47,9 +47,10 @@ class CredentialRecovery {
   /// again after. The stores themselves cache nothing, and saved SSH hosts keep
   /// only their configuration here.
   Future<void> recover() async {
+    // Let every in-memory holder go before the vault is cleared, so nothing can
+    // write old values into the new one; providers re-read lazily afterwards.
     _release();
     await _ref.read(credentialStorageProvider).recover(confirmed: true);
-    _release();
     _ref.invalidate(credentialsUnreadableProvider);
     // As signing out does: a relay host can't be connected to any more.
     await _ref.read(activeHostProvider.notifier).forget((host) => host.kind == HostKind.relay);

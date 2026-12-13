@@ -627,7 +627,14 @@
   "botsPluginCatalogFailed": "插件目录没打开",
   "botsTapRetry": "点一下重试",
   "botsFeaturedPlugins": "精选插件",
-  "botsPluginSource": "插件信息来自 dshfind",
+  "botsPluginSource": "插件信息来自 {source}",
+  "@botsPluginSource": {
+    "placeholders": {
+      "source": {
+        "type": "String"
+      }
+    }
+  },
   "botsPromptIdeas": "玩法",
   "botsUpdates": "更新动态",
   "botsLink": "链接",
@@ -711,19 +718,7 @@
   "botsPetAlways": "一直显示",
   "botsPetOverlayShows": "悬浮窗里显示",
   "botsPetOverlayPixel": "像素宠物",
-  "botsPetOverlayCompanion": "小屋里的她",
-  "botsPetOverlayCompanionNamed": "小屋里的{name}",
-  "@botsPetOverlayCompanionNamed": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "botsPetOverlayNoPack": "先去伙伴小屋里请一位角色",
-  "botsPetOverlayPackBroken": "角色包不完整，去伙伴小屋里重新导入",
   "botsPetOverlayUnavailable": "这台手机暂时请不出她",
-  "botsPetOverlayCompanionHint": "点一下和她互动，连点两下打开对话。比像素宠物更耗电，熄屏和隐藏时会停下来",
   "botsPetOverlayLoading": "正在请她出来…",
   "botsPetOverlayFallback": "她没能出来，先由像素宠物顶班",
   "botsPetOverlayFraming": "取景",
@@ -1058,5 +1053,13 @@
   "botsMobileUnsupportedTitle": "DS Bot 暂不支持手机端",
   "botsMobileApiRequired": "可先在网页版中使用",
   "botsMobileApiMissing": "手机端暂不支持，可先在网页版中使用",
-  "botsCreationConnectionChanged": "连接已变化，请重新打开创建页面后再操作。"
+  "botsCreationConnectionChanged": "连接已变化，请重新打开创建页面后再操作。",
+  "botsTeamModeOff": "这个对话没开团队模式",
+  "botsTeamModeHint": "开启后，主智能体可以招募队友分工，大家共用一块任务板。",
+  "botsTeamModeKept": "之前的队友和任务都还在。",
+  "botsTeamModeOn": "开启团队模式",
+  "botsTeamModeTurnOff": "关闭团队模式",
+  "botsTeamModeOffDone": "已关闭团队模式，队友和任务都还在",
+  "botsTeamModeFailed": "没切换成，请重试",
+  "botsTeamModeUnsupported": "这条连接还切换不了团队模式"
 }

@@ -15,7 +15,6 @@ import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../agents/header_agents.dart' show HeaderBack;
 import '../engine/file_sharing_actions.dart';
 import '../engine/root_maintenance_banner.dart';
 import '../../feel/feel.dart';
@@ -63,6 +62,7 @@ import '../../state/safe_mode_state.dart';
 import '../../state/session_modes.dart';
 import '../../state/sessions_state.dart';
 import '../../state/settings_state.dart';
+import '../../state/slim_mode_state.dart';
 import '../../state/usage_state.dart';
 import '../../state/voice_state.dart';
 import '../../state/voice_model_state.dart';
@@ -109,6 +109,7 @@ import 'composer_toast.dart';
 import 'dock/chat_dock.dart';
 import 'dock/root_pill.dart';
 import 'dock/dock_stack.dart';
+import 'dock/timeline_bar.dart';
 import 'empty_state.dart';
 import 'new_chat_options.dart';
 import 'media/generate_mode.dart';
@@ -174,13 +175,10 @@ String? _streamingText(ChatState s) => switch (s.items.lastOrNull) {
 /// 读 [currentSessionProvider];为 null 时是"新对话"空状态,第一次发送时
 /// 才建会话(create → select → send)。
 class ChatScreen extends ConsumerStatefulWidget {
-  const ChatScreen({super.key, this.onOpenDrawer, this.back, this.backdrop = true});
+  const ChatScreen({super.key, this.onOpenDrawer, this.backdrop = true});
 
   /// Opens the sessions drawer (the shell owns the drawer).
   final VoidCallback? onOpenDrawer;
-
-  /// Opened over another page (伙伴小屋): the header's 「‹」 returns to it.
-  final HeaderBack? back;
 
   /// False when the shell already paints the page backdrop.
   final bool backdrop;
@@ -205,7 +203,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     if (current == _routeCurrent) return;
     _routeCurrent = current;
     if (current) {
-      // A chat opened over this one (伙伴小屋's) may have changed the same draft.
+      // A page opened over the chat may have changed the draft.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !_routeCurrent) return;
         final stored = ref.read(draftStoreProvider).drafts[_draftKey];
@@ -283,6 +281,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   final _slashDraft = ValueNotifier<TextEditingValue?>(null);
   double? _keyboardInset;
   final _composerGroup = Object();
+  bool _fullscreenDraft = false;
+
+  void _setDraftEditor(bool open) {
+    if (open && _voice.active) return;
+    setState(() {
+      _sendToolbar = null;
+      _fullscreenDraft = open;
+    });
+    if (open) _focus.requestFocus();
+  }
 
   void _updateSlashDraft() {
     final value = _input.value;
@@ -442,11 +450,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   /// Attachments first: setting the text saves both.
   void _showDraft(ChatDraft? draft) {
     _drafts = draft?.attachments ?? const [];
-    final text = draft?.text ?? '';
-    _input.value = TextEditingValue(
-      text: text,
-      selection: TextSelection.collapsed(offset: text.length),
-    );
+    _input.restoreDraft(draft?.text ?? '');
   }
 
   void _reportVoice() => _voiceFlag.set(_voice.active);
@@ -455,6 +459,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     final key = sessionId ?? 'new';
     if (key == _draftKey) return;
     _dropPreparedPhoneSkill();
+    _fullscreenDraft = false;
     _draftScope = Object();
     _creating = null;
     _syncWait = null;
@@ -541,8 +546,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     ref.listenManual(activeConnectionProvider.select((c) => c.value?.client), (_, _) {
       _dropPreparedPhoneSkill();
       _draftScope = Object();
-      if (_creating != null || _syncWait != null || _sendToolbar != null) {
+      if (_creating != null || _syncWait != null || _sendToolbar != null || _fullscreenDraft) {
         setState(() {
+          _fullscreenDraft = false;
           _creating = null;
           _syncWait = null;
           _sendToolbar = null;
@@ -1079,6 +1085,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
         _compose(merged.text, quoteChip: false, focus: !request.voice);
         _saveDraft();
         if (request.voice) {
+          _fullscreenDraft = false;
           _focus.unfocus();
           unawaited(_voice.start());
         }
@@ -2152,6 +2159,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                       suggestions: ref.watch(settingsProvider.select((s) => s.chatSuggestions))
                                           ? defaultSuggestions
                                           : const [],
+                                      tips: defaultTips(hidden: ref.watch(slimModeProvider.select((s) => s.hidden))),
                                       connecting: connAsync.isLoading,
                                       starting: starting,
                                       tidying: tidying,
@@ -2305,8 +2313,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                         sessionStatus: local ? null : sessionStatus,
                         detail: headerDetails.isEmpty ? null : headerDetails.join(' · '),
                         onOpenDrawer: widget.onOpenDrawer,
-                        back: widget.back,
-                        onNewChat: sessionId == null || isChild || widget.back != null
+                         onNewChat: sessionId == null || isChild
                             ? null
                             : () {
                                 Feel.tick();
@@ -2342,7 +2349,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                           listenable: Listenable.merge([_slashDraft, _mentions]),
                           builder: (context, _) {
                             // The `@` word at the caret wins over a "/" line.
-                            final live = connected && !readOnly;
+                            final editing = _fullscreenDraft && !readOnly;
+                            final live = connected && !readOnly && !editing;
                             final mention = live && _mentions.isOpen;
                             final content = live && !mention ? _slashContent(commands) : null;
                             // The pet steps aside while a panel is up.
@@ -2353,10 +2361,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                 (chat?.running ?? false) &&
                                 AppMotion.dynamicToolbar(context);
                             return PopScope<Object?>(
-                              canPop: content == null && !sendToolbarOpen,
+                              canPop: !editing && content == null && !sendToolbarOpen,
                               onPopInvokedWithResult: (didPop, _) {
                                 if (!didPop) {
-                                  if (sendToolbarOpen) {
+                                  if (editing) {
+                                    _setDraftEditor(false);
+                                  } else if (sendToolbarOpen) {
                                     _dismissSendToolbar();
                                   } else {
                                     _dismissSlashPalette();
@@ -2541,6 +2551,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                     child: DockStack(
                                       cards: [
                                         if (sessionId != null) ...[
+                                          TimelineDockSlot(sessionId: sessionId),
                                           TodoDockSlot(sessionId: sessionId),
                                           GoalDockSlot(sessionId: sessionId),
                                           ActivityStripSlot(
@@ -2658,6 +2669,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                       onDismiss: _dismissSendToolbar,
                                       panel: _SendModeToolbar(onPick: _pickSendToolbarMode),
                                       bar: Composer(
+                                        // Same-host reconnects must not detach an active hold or its editor.
+                                        key: ValueKey((host, sessionId)),
+                                        fullscreen: _fullscreenDraft,
+                                        onFullscreenChanged: _setDraftEditor,
                                         hardwareEnterSends: ref.watch(
                                           settingsProvider.select((s) => s.hardwareEnterSends),
                                         ),
@@ -2703,7 +2718,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                         onContentInserted: connected ? _pasteContent : null,
                                         onStop: _stop,
                                         hasAttachments: _drafts.isNotEmpty,
-                                        leading: AttachButton(onPressed: connected ? _attach : null),
+                                        leading: TextFieldTapRegion(
+                                          groupId: _composerGroup,
+                                          child: AttachButton(
+                                            onPressed: connected ? _attach : null,
+                                            onExpand: _creating == null && _syncWait == null
+                                                ? () => _setDraftEditor(true)
+                                                : null,
+                                          ),
+                                        ),
                                         keyboardInset: MediaQuery.viewInsetsOf(context).bottom,
                                         footer: _composerOpens(context) && !isChild
                                             ? ComposerModelPill(

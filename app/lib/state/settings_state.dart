@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../l10n/l10n.dart';
 import '../performance/performance_state.dart';
 import '../secrets/secure_storage.dart';
 import 'provider_keys.dart';
@@ -27,7 +26,6 @@ class AppSettings {
     this.foldCompletedTurns = true,
     this.visualReplies = true,
     this.customProviderIds = const {},
-    this.companionLightModel = 'deepseek-flash',
     this.loaded = false,
   });
 
@@ -60,8 +58,7 @@ class AppSettings {
   /// Hardware Enter sends; Shift+Enter and the software keyboard still insert newlines.
   final bool hardwareEnterSends;
 
-  /// Size of chat content relative to the system setting (header and
-  /// composer keep theirs). One of [chatTextScales].
+  /// Applied after system scaling to chat content only, not the header or composer.
   final double chatTextScale;
 
   /// A normally finished turn folds its thinking, tool calls and interim
@@ -81,9 +78,6 @@ class AppSettings {
 
   bool get hasApiKey => apiKey.trim().isNotEmpty;
 
-  /// The DeepSeek model the companion uses in light mode (伙伴小屋 → 她的模型).
-  final String companionLightModel;
-
   /// A DeepSeek key or a custom provider on the local engine.
   bool get hasModelAccess => hasApiKey || customProviderIds.isNotEmpty;
 
@@ -102,7 +96,6 @@ class AppSettings {
     bool? foldCompletedTurns,
     bool? visualReplies,
     Set<String>? customProviderIds,
-    String? companionLightModel,
     bool? loaded,
   }) => AppSettings(
     apiKey: apiKey ?? this.apiKey,
@@ -119,18 +112,18 @@ class AppSettings {
     foldCompletedTurns: foldCompletedTurns ?? this.foldCompletedTurns,
     visualReplies: visualReplies ?? this.visualReplies,
     customProviderIds: customProviderIds ?? this.customProviderIds,
-    companionLightModel: companionLightModel ?? this.companionLightModel,
     loaded: loaded ?? this.loaded,
   );
 }
 
-/// Chat text sizes offered in settings: (scale, label).
-List<(double, String)> get chatTextScales => [
-  (0.9, appL10n.stateSizeSmall),
-  (1.0, appL10n.stateSizeStandard),
-  (1.15, appL10n.stateSizeLarge),
-  (1.3, appL10n.stateSizeExtraLarge),
-];
+/// Settings show the logical bodyLarge size; preferences keep the original ratio.
+abstract final class ChatTextSize {
+  static const base = 16.0;
+  static const min = 8;
+  static const max = 32;
+
+  static bool isValidScale(double scale) => scale.isFinite && scale >= min / base && scale <= max / base;
+}
 
 class SettingsController extends Notifier<AppSettings> {
   static const _apiKeyKey = 'deepseek_api_key';
@@ -145,7 +138,6 @@ class SettingsController extends Notifier<AppSettings> {
   static const _chatTextScaleKey = 'chat_text_scale';
   static const _foldTurnsKey = 'fold_completed_turns';
   static const _visualRepliesKey = 'visual_replies';
-  static const _companionLightModelKey = 'companion_light_model';
   static const _secure = AppSecureStorage();
   late Future<void> _loaded;
 
@@ -199,6 +191,7 @@ class SettingsController extends Notifier<AppSettings> {
     final creds = results[0]! as ({String apiKey, Set<String> providerIds});
     final prefs = results[1] as SharedPreferences?;
     final explicitAutoStart = prefs?.containsKey(_autoStartKey) ?? false;
+    final scale = prefs?.get(_chatTextScaleKey);
     state = AppSettings(
       apiKey: creds.apiKey,
       themeMode: ThemeMode.values.firstWhere(
@@ -213,11 +206,10 @@ class SettingsController extends Notifier<AppSettings> {
       webPhoneLayout: prefs?.getBool(_webPhoneLayoutKey) ?? true,
       chatSuggestions: prefs?.getBool(_chatSuggestionsKey) ?? true,
       hardwareEnterSends: prefs?.getBool(_hardwareEnterKey) ?? false,
-      chatTextScale: _knownScale(prefs?.getDouble(_chatTextScaleKey)),
+      chatTextScale: scale is double && ChatTextSize.isValidScale(scale) ? scale : 1.0,
       foldCompletedTurns: prefs?.getBool(_foldTurnsKey) ?? true,
       visualReplies: prefs?.getBool(_visualRepliesKey) ?? true,
       customProviderIds: creds.providerIds,
-      companionLightModel: prefs?.getString(_companionLightModelKey) ?? const AppSettings().companionLightModel,
       loaded: true,
     );
   }
@@ -294,18 +286,12 @@ class SettingsController extends Notifier<AppSettings> {
     state = state.copyWith(phoneStorage: value);
   }
 
-  static double _knownScale(double? v) => chatTextScales.any((s) => s.$1 == v) ? v! : 1.0;
-
   Future<void> setChatTextScale(double value) async {
+    if (!ChatTextSize.isValidScale(value)) return;
+    if (!state.loaded) await _loaded;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble(_chatTextScaleKey, value);
-    state = state.copyWith(chatTextScale: value);
-  }
-
-  Future<void> setCompanionLightModel(String model) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_companionLightModelKey, model);
-    state = state.copyWith(companionLightModel: model);
+    if (ref.mounted) state = state.copyWith(chatTextScale: value);
   }
 
   Future<void> setFoldCompletedTurns(bool value) async {

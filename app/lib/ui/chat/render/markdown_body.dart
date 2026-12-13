@@ -22,7 +22,9 @@ import '../../plugins/native/native_taps.dart' show openConfirmedLink;
 import '../../theme/theme.dart';
 import '../artifact_preview.dart';
 import '../dsh_ui/dsh_ui.dart';
+import '../dsh_ui/dsh_ui_app_block.dart';
 import 'code_block.dart';
+import 'html_block.dart';
 import 'markdown_blocks.dart';
 import 'markdown_image.dart';
 import 'markdown_math.dart';
@@ -47,21 +49,6 @@ final Map<String, HtmlTag?> _htmlTags = {
 
 /// The HTML gpt_markdown parses with [_htmlTags]: where its blocks end.
 final _markdownHtml = GptMarkdownConfig(htmlTags: _htmlTags).markdownHtml;
-
-/// Inline patterns a part of the app lays over every [MarkdownBody] below it
-/// (the tavern colours its story's dialogue). Keep [patterns] one list per
-/// look: its identity is part of the parse cache's key.
-class MarkdownPatterns extends InheritedWidget {
-  const MarkdownPatterns({super.key, required this.patterns, required super.child});
-
-  final List<InlinePattern> patterns;
-
-  static List<InlinePattern>? maybeOf(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<MarkdownPatterns>()?.patterns;
-
-  @override
-  bool updateShouldNotify(MarkdownPatterns old) => !identical(old.patterns, patterns);
-}
 
 /// 助手正文的 Markdown 渲染。
 ///
@@ -285,9 +272,6 @@ class MarkdownBody extends StatefulWidget {
   }
 
   static final _streamingPatterns = [_cursorPattern];
-
-  /// The cursor with a [MarkdownPatterns] list, one list per list.
-  static final _streamingWith = Expando<List<InlinePattern>>('streamingWith');
 
   // Builders stay static. gpt_markdown 1.4.0's config.isSame ignores
   // onLinkTap identity; its cached spans may retain this context-only callback.
@@ -531,6 +515,18 @@ class MarkdownBody extends StatefulWidget {
         streaming: !closed && (code.contains(_cursorSentinel) || _RevealStreaming.of(context)),
         closed: closed,
       );
+    }
+    // A mini app (dsh-app): HTML run in a sandboxed WebView card.
+    if (language == 'dsh-app') {
+      return DshUiAppBlock(
+        source: code.replaceAll(_cursorSentinel, ''),
+        streaming: !closed && (code.contains(_cursorSentinel) || _RevealStreaming.of(context)),
+        closed: closed,
+      );
+    }
+    // A web page (html): the page once written, or its code ([HtmlFenceBlock]).
+    if ((language?.toLowerCase() == 'html' || language?.toLowerCase() == 'htm') && htmlPreviewSupported) {
+      return HtmlFenceBlock(code: code.replaceAll(_cursorSentinel, ''), closed: closed);
     }
     // A display formula still streaming in ([normalizeMath]): its source,
     // muted, until the closing `$$` arrives and it can be drawn whole.
@@ -794,27 +790,16 @@ class _MarkdownBodyState extends State<MarkdownBody> {
         ? themeStyle.readingTextStyle(baseBody)
         : baseBody;
     final source = _source;
-    final extra = MarkdownPatterns.maybeOf(context);
 
     // 表格底色是用户设置，只有主题跟着它变；正文 widget 本身保持同一个实例，
     // 切设置时不让 gpt_markdown 重新解析一遍。
-    // A part of the app's own patterns (the tavern's) are matched over the
-    // whole text, so such a text stays one GptMarkdown.
-    final Widget text = _blocked && extra == null
+    final Widget text = _blocked
         ? _blocksFor(body)
         : _markdown(
             source,
             body,
             live: widget.streaming,
-            patterns: switch ((widget.streaming && !widget.reveal, extra)) {
-              (true, null) => MarkdownBody._streamingPatterns,
-              (false, null) => null,
-              (true, final extra?) => MarkdownBody._streamingWith[extra] ??= [
-                ...MarkdownBody._streamingPatterns,
-                ...extra,
-              ],
-              (false, final extra?) => extra,
-            },
+            patterns: widget.streaming && !widget.reveal ? MarkdownBody._streamingPatterns : null,
           );
 
     Widget withTint(TableTint tint) => GptMarkdownTheme(

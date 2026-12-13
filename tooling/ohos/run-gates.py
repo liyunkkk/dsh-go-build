@@ -46,7 +46,6 @@ WRAPPED_TEST_LOGS = {
     'media-video-*': ['{name}/test.log'],
     'call-capture-*': ['{name}/test.log'],
     'system-tts-*': ['{name}/test.log'],
-    'companion-widget-*': ['{name}/test.log'],
     'git-*': ['{name}/stdout.log'], 'owned-*': ['{name}/stdout.log'],
     'native-files': ['native-files/logic.log'], 'pdf': ['pdf/logic.log'],
     'hms-share': ['hms-share/logic.log'], 'native-media': ['native-media/logic.log'],
@@ -437,7 +436,7 @@ class Gates:
                 'OHOS_ESBUILD_PREFIX': str(self.path('esbuild_prefix')),
                 'NODE': str(self.path('node_root', 'bin/node'))}
 
-    def node_tests(self, label, tests, *, mode='plain', extra=None, imports=(), needs=(), timeout=180, host_links=False):
+    def node_tests(self, label, tests, *, mode='plain', extra=None, imports=(), inputs=(), needs=(), timeout=180, host_links=False):
         def argv():
             flags = []
             if mode == 'strict':
@@ -462,7 +461,7 @@ class Gates:
             if host_links and mode in ('strict', 'sim') and 'LD_PRELOAD' in value:
                 value['OHOS_TEST_LINK_LD_PRELOAD'] = value.pop('LD_PRELOAD')
             return value
-        self.run(label, argv, env=env, needs=needs, timeout=timeout, tests=tests)
+        self.run(label, argv, env=env, needs=needs, timeout=timeout, tests=[*tests, *inputs])
 
     def finish(self):
         current = source_files(REPOSITORY)
@@ -508,6 +507,7 @@ def main():
     if a.out.resolve().is_relative_to(REPOSITORY):
         ap.error('--out must be outside the source tree')
     g = Gates(a); s = g.source; o = g.out
+    composition = json.loads((s / 'runtime/ohos/package/composition.json').read_text())
     rt = 'runtime/tests/ohos/'; tools = 'tooling/ohos/tests/'
     def p(name): return g.path(name)
     def node(): return p('node_root') / 'bin/node'
@@ -525,10 +525,8 @@ def main():
     def linked_env(): return {'LD_PRELOAD': str(native() / 'libpublication-test-linked.so')}
     def toolchain(_):
         result = {}
-        expected = json.loads((s / 'runtime/ohos/node-version.json').read_text())
         version = subprocess.check_output([str(node()), '--version'], text=True).strip()
-        wanted = expected['version'] if isinstance(expected, dict) else expected
-        if not wanted.startswith('v'): wanted = 'v' + wanted
+        wanted = 'v' + composition['nodeVersion']
         if version != wanted: raise ValueError('Node version mismatch: ' + version)
         for name, command in [('node', [node(), '--version']), ('cxx', [p('cxx'), '--version'])]:
             env = dict(g.base_env, **g.flutter_env)
@@ -722,42 +720,20 @@ def main():
         expected = '193906679498de4d939345b937fa24e0e69a03c244bd70c859f5e41232713f21'
         if not rg.is_file(): raise Blocked('missing pinned native ripgrep 15.0.0')
         if sha(rg) != expected: raise ValueError('native ripgrep bytes differ from fixed oracle binary')
-        patch = 'zzzzzzzzzzz-ohos-search-ignore-description.diff'
         relative = 'node_modules/@deepseek-ai/dsh-tool-fs-search/lib/index.js'
-        pins = json.loads((s / 'runtime/patches/pins.json').read_text())['patches'][patch]
-        target = o / 'grep-description-before' / relative
-        target.parent.mkdir(parents=True)
-        shutil.copy2(prefix() / relative, target)
-        # Later lifecycle edits touch this same file; unwind the selected chain
-        # to the description preimage, checking each real pin boundary.
-        all_pins = json.loads((s / 'runtime/patches/pins.json').read_text())
-        selected = all_pins['targetSets']['ohos']
-        commands = []
-        for name in reversed(selected[selected.index(patch):]):
-            pin = all_pins['patches'][name].get('0.2.2-rc.1', {}).get(relative)
-            if pin is None: continue
-            if sha(target) != pin['after']: raise ValueError('Unexpected reverse-patch input: ' + name)
-            for flag in ('--check', None):
-                argv = ['git', 'apply', '--reverse', '--include=' + relative,
-                        *([flag] if flag else []), str(s / 'runtime/patches' / name)]
-                proc = subprocess.run(argv, cwd=o / 'grep-description-before', capture_output=True, text=True)
-                commands.append({'argv': argv, 'exitCode': proc.returncode, 'stdout': proc.stdout, 'stderr': proc.stderr})
-                proc.check_returncode()
-            if sha(target) != pin['before']: raise ValueError('Unexpected reverse-patch output: ' + name)
-        pin = pins['0.2.2-rc.1'][relative]
-        (o / 'grep-description-before/node_modules/@deepseek-ai/dsh-tool-fs-search/package.json').write_text('{"type":"module"}\n')
-        # Both source images resolve the real provider's sibling dependencies.
-        (o / 'grep-description-before/node_modules/@deepseek-ai/dsh-tool-fs-search/node_modules').symlink_to(prefix() / 'node_modules', target_is_directory=True)
-        return {'nativeRgSha256': expected, 'descriptionPin': pin, 'commands': commands,
+        before = o / 'targets/candidate-prefix' / relative
+        after = prefix() / relative
+        return {'nativeRgSha256': expected, 'descriptionBeforeSha256': sha(before),
+                'descriptionAfterSha256': sha(after),
                 'gitfileOracleScope': 'NEW_NATIVE_ORACLE_NOT_HISTORICAL_RECOVERY'}
-    g.internal('rg-inputs', rg_inputs, needs=('prepared-inputs',))
+    g.internal('rg-inputs', rg_inputs, needs=('prepared-inputs', 'android-targets'))
     def rg(): return p('android_pristine') / 'node_modules/@vscode/ripgrep-linux-x64/bin/rg'
     for mode in ('jit', 'strict', 'android-old-env', 'linux-old-env', 'openharmony-no-marker'):
         g.node_tests('grep-description-' + mode, [rt + 'process-rg-description.test.mjs'],
                      mode='marker' if mode == 'jit' else ('strict' if mode == 'strict' else 'plain'),
                      needs=('rg-inputs',), extra=lambda m=mode: {
                          'M6_DESCRIPTION_MODE': m, 'M6_PROVIDER_PREFIX': str(prefix()),
-                         'M6_DESCRIPTION_BEFORE': str(o / 'grep-description-before/node_modules/@deepseek-ai/dsh-tool-fs-search/lib/index.js'),
+                         'M6_DESCRIPTION_BEFORE': str(o / 'targets/candidate-prefix/node_modules/@deepseek-ai/dsh-tool-fs-search/lib/index.js'),
                          'M6_DESCRIPTION_AFTER': str(prefix() / 'node_modules/@deepseek-ai/dsh-tool-fs-search/lib/index.js')})
     for mode in ('jit', 'strict'):
         g.run('rg-selection-' + mode, lambda m=mode: g.py(rt + 'process-rg-selection-oracle.py',
@@ -785,7 +761,7 @@ def main():
     # The attachment actor consumes an actual composed payload; its
     # explicit host-only marker is added to a small private test view by the entry.
     g.run('image-attachment-admission', lambda: g.py(rt + 'image-attachment-admission.test.py'),
-          needs=('tools',), tests=[rt + 'image-attachment-admission.test.py'],
+          needs=('tools',), tests=[rt + name for name in ('image-attachment-admission.test.py', 'image_payload_inputs.py')],
           scope='Real input selector against explicit Composer dependency fixtures; formal omission and final-pin admission, no full composition or SDK')
     for image_attachment_mode in ('plain', 'jitless'):
         g.run('image-attachment-' + image_attachment_mode,
@@ -800,7 +776,7 @@ def main():
                   *(['--jitless'] if m == 'jitless' else [])),
               needs=('compose', 'native-publication-build', 'native-tools'), timeout=600,
               tests=[rt + name for name in (
-                  'image-attachment-entry.py', 'image-attachment-entry.mjs',
+                  'image_payload_inputs.py', 'image-attachment-entry.py', 'image-attachment-entry.mjs',
                   'image-attachment-input-catalog.json', 'image-attachment-oracle.json',
                   'image-attachment-sdk.c', 'image-attachment-inputs.c')],
               scope='Original host save/read/request chains, same-variant unknown-colour cache miss, and actual scanner cache-orientation failure recovery; facade/fixed-loader/NDK/bridge with explicit SDK and publication carriers, no real pixel decode, OH link or device')
@@ -878,7 +854,7 @@ def main():
               needs=('compose', 'workspace-authority-entry', 'native-publication-build'),
               timeout=120,
               tests=[rt + name for name in (
-                  'workspace-read-entry.py', 'workspace-read-entry.mjs',
+                  'session-fixture.mjs', 'workspace_payload_inputs.py', 'workspace-read-entry.py', 'workspace-read-entry.mjs',
                   'workspace-read-instrumentation.mjs')],
               scope='Three ordinary default read calls: physical whole, selected logical whole, same small logical file streamed; actual services/tool pipeline and ETS FD publication with explicit SDK/in-memory Agent fixtures; no full chat, SDK/device, Linux guest or persistent-session claim')
     # Reuse the five existing authority-entry native outputs; these two groups
@@ -897,7 +873,7 @@ def main():
               needs=('compose', 'workspace-authority-entry', 'native-publication-build'),
               timeout=120,
               tests=[rt + name for name in (
-                  'workspace-directory-entry.py', 'workspace-directory-entry.mjs',
+                  'session-fixture.mjs', 'workspace_payload_inputs.py', 'workspace-directory-entry.py', 'workspace-directory-entry.mjs',
                   'workspace-directory-instrumentation.mjs')],
               scope='Two ordinary directory API-service calls: physical root positive control and selected logical root; actual SessionStore/registered lookup/WorkspaceFiles and ETS FD publication with explicit SDK doubles; no full RPC/UI/watch, SDK/device or persistent-session claim')
     # Reuse the existing authority-entry native outputs and composed payload.
@@ -915,7 +891,7 @@ def main():
               needs=('compose', 'workspace-authority-entry', 'native-publication-build'),
               timeout=120,
               tests=[rt + name for name in (
-                  'workspace-bytes-entry.py', 'workspace-bytes-entry.mjs',
+                  'session-fixture.mjs', 'workspace_payload_inputs.py', 'workspace-bytes-entry.py', 'workspace-bytes-entry.mjs',
                   'workspace-bytes-instrumentation.mjs')],
               scope='Two ordinary 11-byte file windows through actual SessionStore/registered lookup/WorkspaceFiles and readByteRange: physical and selected logical; complete return-object oracle and target-await resource sample; no full readBytes, multi-window/Dart/RPC/UI, SDK/device or persistent-session claim')
     # Reuse the actual Session scope and native publication outputs for full bytes.
@@ -933,7 +909,7 @@ def main():
               needs=('compose', 'workspace-authority-entry', 'native-publication-build'),
               timeout=120,
               tests=[rt + name for name in (
-                  'workspace-whole-bytes-entry.py', 'workspace-whole-bytes-entry.mjs',
+                  'session-fixture.mjs', 'workspace_payload_inputs.py', 'workspace-whole-bytes-entry.py', 'workspace-whole-bytes-entry.mjs',
                   'workspace-whole-bytes-instrumentation.mjs')],
               scope='Four ordinary no-range whole-byte contracts: physical and normally selected logical 11-byte files at cap11 and cap10; actual SessionStore/registered scope/WorkspaceFiles/Sandbox, independent exact versions and target-await/dispose samples; no range, codec, HTTP/RPC/UI, SDK/device or new Native claim')
     # Existing-only default whole-write; no old logical baseline or new-file claim.
@@ -951,7 +927,7 @@ def main():
               needs=('compose', 'workspace-authority-entry', 'native-publication-build'),
               timeout=120,
               tests=[rt + name for name in (
-                  'workspace-write-existing-entry.py', 'workspace-write-existing-entry.mjs',
+                  'session-fixture.mjs', 'workspace_payload_inputs.py', 'workspace-write-existing-entry.py', 'workspace-write-existing-entry.mjs',
                   'workspace-write-existing-instrumentation.mjs', 'workspace-write-existing-oracle.json')],
               scope='Two after-only existing-file default write contracts: physical and normally selected logical; actual SessionStore/ToolRuntime/Sandbox/Local, complete batch and independent exact versions, after-write-await and dispose resource samples; no new file, guard/cancellation, full Host/RPC/UI or device claim')
     # Four normal defaults: existing/new, physical/logical; same-source whole V1 build.
@@ -970,7 +946,7 @@ def main():
               needs=('compose', 'workspace-authority-entry', 'native-publication-build'),
               timeout=120,
               tests=[rt + name for name in (
-                  'workspace-write-whole-entry.py', 'workspace-write-whole-entry.mjs',
+                  'session-fixture.mjs', 'workspace_payload_inputs.py', 'workspace-write-whole-entry.py', 'workspace-write-whole-entry.mjs',
                   'workspace-write-whole-instrumentation.mjs', 'workspace-write-whole-oracle.json')],
               scope='Four after-only default whole writes through actual SessionStore/ToolRuntime/Sandbox/Local and the new same-source Native group; full batch/version/five-method effect2/resource oracle, same-parent wx directory-default mode/gid reference; no old logical baseline, guard/wx fallback/cancellation/effect1/ACL/SGID/device claim')
     # Two normal logical writes cancelled after a real positive staging write; no publication.
@@ -989,7 +965,7 @@ def main():
               needs=('compose', 'workspace-authority-entry', 'native-publication-build'),
               timeout=120,
               tests=[rt + name for name in (
-                  'workspace-write-cancel-entry.py', 'workspace-write-cancel-entry.mjs',
+                  'session-fixture.mjs', 'workspace_payload_inputs.py', 'workspace-write-cancel-entry.py', 'workspace-write-cancel-entry.mjs',
                   'workspace-write-cancel-instrumentation.mjs', 'workspace-write-cancel-oracle.json')],
               scope='Two normal logical existing/new whole writes cancelled through the original signal after the first real positive staging write; full provider rejection/batch, unchanged-or-absent target, owned staging and lease/dispose/retirement oracle; no guarded copy, partial publication, fault injection, physical cancellation, full Host or device claim')
     # Reuse the composed payload and the same authority-entry native registry.
@@ -1008,7 +984,7 @@ def main():
               needs=('compose', 'workspace-authority-entry', 'native-publication-build'),
               timeout=120,
               tests=[rt + name for name in (
-                  'workspace-edit-entry.py', 'workspace-edit-entry.mjs',
+                  'session-fixture.mjs', 'workspace_payload_inputs.py', 'workspace-edit-entry.py', 'workspace-edit-entry.mjs',
                   'workspace-edit-instrumentation.mjs')],
               scope='Two ordinary own-file default read/edit calls through actual SessionStore/Session/WorkingDirectory/tool pipeline and ETS select/attach; real host grant/save components, explicit SDK/Agent/publication fixtures; independent exact-stat versions and post-edit-await lease sample; no full Host/RPC/UI, SDK/device, fault/race/VM or expected-intent claim')
     # Explicit optional apply_patch: two ordinary existing-file Update operations.
@@ -1027,7 +1003,7 @@ def main():
               needs=('compose', 'workspace-authority-entry', 'native-publication-build'),
               timeout=120,
               tests=[rt + name for name in (
-                  'workspace-patch-entry.py', 'workspace-patch-entry.mjs',
+                  'session-fixture.mjs', 'workspace_payload_inputs.py', 'workspace-patch-entry.py', 'workspace-patch-entry.mjs',
                   'workspace-patch-instrumentation.mjs')],
               scope='Explicit applyPatch:true ordinary existing-file single Update through actual SessionStore/tool pipeline and normal ETS select/attach; physical and authorized logical, full oracle and ordinary cleanup; standard default false; no Add/Move/Delete, injected expected, Host/RPC/UI/device/VM or whole-write claim')
     # Explicit optional apply_patch: two ordinary existing-file Delete File operations.
@@ -1046,7 +1022,7 @@ def main():
               needs=('compose', 'workspace-authority-entry', 'native-publication-build'),
               timeout=120,
               tests=[rt + name for name in (
-                  'workspace-delete-entry.py', 'workspace-delete-entry.mjs',
+                  'session-fixture.mjs', 'workspace_payload_inputs.py', 'workspace-delete-entry.py', 'workspace-delete-entry.mjs',
                   'workspace-delete-instrumentation.mjs')],
               scope='Explicit applyPatch:true ordinary existing-file single Delete File through actual SessionStore/tool pipeline and normal ETS select/attach; physical and authorized logical, full oracle and ordinary cleanup; standard default false; no Add/Move/Update, injected expected, Host/RPC/UI/device/VM or whole-write claim')
     # Explicit optional apply_patch: two ordinary same-root Move operations.
@@ -1065,7 +1041,7 @@ def main():
               needs=('compose', 'workspace-authority-entry', 'native-publication-build'),
               timeout=120,
               tests=[rt + name for name in (
-                  'workspace-move-entry.py', 'workspace-move-entry.mjs',
+                  'session-fixture.mjs', 'workspace_payload_inputs.py', 'workspace-move-entry.py', 'workspace-move-entry.mjs',
                   'workspace-move-instrumentation.mjs')],
               scope='Explicit applyPatch:true ordinary same-root Move to absent destination with existing parent; actual SessionStore/tool pipeline and normal ETS select/attach; physical and logical, complete provider/batch/meta/file-version oracle and ordinary cleanup; default false; no partial/fault/expected/cross-grant/new-parent, Host/RPC/UI/device/VM claim')
     # Explicit optional apply_patch: same-root Move over an owned existing destination.
@@ -1084,7 +1060,7 @@ def main():
               needs=('compose', 'workspace-authority-entry', 'native-publication-build'),
               timeout=120,
               tests=[rt + name for name in (
-                  'workspace-move-overwrite-entry.py', 'workspace-move-overwrite-entry.mjs',
+                  'session-fixture.mjs', 'workspace_payload_inputs.py', 'workspace-move-overwrite-entry.py', 'workspace-move-overwrite-entry.mjs',
                   'workspace-move-overwrite-instrumentation.mjs')],
               scope='Explicit applyPatch:true ordinary same-root Move over existing owned destination; source FIRST LF/mode0640 and destination OLD LF/mode0600 to SECOND LF/mode0640, original complete update/provider/batch/meta/version/cleanup oracle; actual SessionStore and normal select/attach; default false, no guard/fallback/partial/new-parent/cross-grant/device/VM claim')
     # Explicit optional apply_patch: new destination under two absent owned parent levels.
@@ -1103,7 +1079,7 @@ def main():
               needs=('compose', 'workspace-authority-entry', 'native-publication-build'),
               timeout=120,
               tests=[rt + name for name in (
-                  'workspace-move-parents-entry.py', 'workspace-move-parents-entry.mjs',
+                  'session-fixture.mjs', 'workspace_payload_inputs.py', 'workspace-move-parents-entry.py', 'workspace-move-parents-entry.mjs',
                   'workspace-move-parents-instrumentation.mjs')],
               scope='Explicit applyPatch:true ordinary same-root Move to nested/archive/moved.txt with both parents absent before and after read; actual SessionStore and normal select/attach; full create/provider/batch/meta/versions, source0644 and parent umask oracle, ordinary cleanup; default false; no overwrite/guard/fallback/partial/fault/cancel/cross-grant/device/VM claim')
     g.run('host-layout', lambda: g.py(rt + 'host-layout.py', '--node', node(), '--native-library-dir', o / 'round-native', '--publication-fixture', native() / 'libpublication-test-linked.so', '--assembled-payload', payload(), '--out', o / 'host-layout'), needs=('compose', 'native-publication-build', 'native-static-resources', 'round-native-libraries'), timeout=240)
@@ -1182,7 +1158,7 @@ def main():
         g.node_tests('linux-routed-disposal-' + mode, [rt + 'linux-routed-disposal.test.mjs'],
                      mode=mode, needs=('prepared-inputs', 'android-targets'))
         g.node_tests('command-router-' + mode,
-                     [rt + 'node-streaming-stdin.test.mjs', rt + 'plugin-process.test.mjs', rt + 'mcp-command-router.test.mjs', rt + 'python-command-router.test.mjs', rt + 'command-router-ownership.test.mjs', rt + 'linux-command-routing.test.mjs'],
+                     [rt + 'node-streaming-stdin.test.mjs', rt + 'plugin-process.test.mjs', rt + 'mcp-command-router.test.mjs', rt + 'mcp-http-service-boundary.test.mjs', rt + 'python-command-router.test.mjs', rt + 'command-router-ownership.test.mjs', rt + 'linux-command-routing.test.mjs'],
                      mode=mode, imports=(["runtime/ohos/sim/marker.mjs"] if mode == 'plain' else []) + ['runtime/ohos/process/node-worker-preload.mjs'],
                      needs=('prepared-inputs', 'android-targets', 'build-bash', 'build-regex'),
                      extra=lambda: {'DSH_PREFIX': str(prefix())})
@@ -1214,7 +1190,7 @@ def main():
         g.node_tests('plugin-archive-' + mode, [rt + 'plugin-archive.test.mjs'], mode=mode, needs=('prepared-inputs',))
     for filename in ['test.sh', 'test-integration.sh', 'test-proxy-env.sh', 'test-dispatcher-errors.sh']:
         g.run('net-' + filename[:-3], lambda f=filename: ['bash', s / 'runtime/ohos/net' / f], needs=('prepared-inputs', *(['network-interface-tools'] if filename == 'test-proxy-env.sh' else [])), env=lambda f=filename: {**g.common(), **({'NODE': str(p('fetch_node'))} if f == 'test.sh' else {})}, timeout=300)
-    g.node_tests('net-bootstrap', [rt + 'net-bootstrap.test.mjs'], needs=('prepared-inputs',))
+    g.node_tests('net-bootstrap', [rt + 'net-bootstrap.test.mjs', rt + 'net-bootstrap-upgrade.test.mjs'], needs=('prepared-inputs',))
     for web_converter_mode in ('plain', 'jitless'):
         g.run('web-converter-lazy-' + web_converter_mode,
               lambda m=web_converter_mode: g.py(rt + 'web-converter-entry.py',
@@ -1222,7 +1198,7 @@ def main():
                   '--out', o / ('web-converter-lazy-' + m),
                   *(['--jitless'] if m == 'jitless' else [])),
               needs=('prepared-inputs', 'android-targets'), timeout=180,
-              tests=[rt + name for name in ('web-converter-entry.py', 'web-converter-entry.mjs',
+              tests=[rt + name for name in ('session-fixture.mjs', 'web-converter-entry.py', 'web-converter-entry.mjs',
                                             'web-converter-golden.json')],
               scope='Actual public web tool registration/conversion, lazy module boundary, concurrent first HTML, cache and fault recovery; host only')
     for mode in ['plain', 'jitless']:
@@ -1243,8 +1219,9 @@ def main():
                      mode=mode, needs=('android-targets',), extra=lambda: {'DSH_PREFIX': str(prefix())})
     for mode in ['plain', 'jitless']:
         g.node_tests('client-hmr-idle-' + mode,
-                     [rt + 'client-hmr-idle.test.mjs', rt + 'client-hmr-disposal.test.mjs',
+                     ['runtime/tests/client-hmr-idle.test.mjs',
                       'runtime/tests/client-hmr-closed-response.test.mjs'],
+                     inputs=('runtime/tests/support/client-hmr-fixture.mjs',),
                      mode=mode, needs=('android-targets',), timeout=30)
         g.node_tests('api-gateway-idle-' + mode, [rt + 'api-gateway-idle.test.mjs'],
                      mode=mode, needs=('android-targets',), timeout=30)
@@ -1271,7 +1248,7 @@ def main():
                   '--node', node(), '--out', o / ('attachment-cache-proof-native-' + m),
                   *(['--jitless'] if m == 'jitless' else [])),
               needs=('image-attachment-' + proof_mode,), timeout=180,
-              tests=[rt + name for name in ('attachment-cache-proof.py', 'attachment-cache-proof-native.mjs',
+              tests=[rt + name for name in ('image_payload_inputs.py', 'attachment-cache-proof.py', 'attachment-cache-proof-native.mjs',
                                             'image-attachment-oracle.json')],
               scope='Actual image pipeline conversion counts, current bytes, owners and one-proof eviction; reuse the prior exact host SDK library, no new ABI or device claim')
     for storage_mode in ('plain', 'jitless'):
@@ -1283,7 +1260,7 @@ def main():
                   '--node', node(), '--out', o / ('image-file-storage-native-' + m),
                   *(['--jitless'] if m == 'jitless' else [])),
               needs=('image-attachment-' + storage_mode,), timeout=60,
-              tests=[rt + name for name in ('image-file-storage.py', 'image-file-storage-native.mjs',
+              tests=[rt + name for name in ('image_payload_inputs.py', 'image-file-storage.py', 'image-file-storage-native.mjs',
                                             'image-file-storage-observer.mjs', 'image-attachment-oracle.json')],
               scope='Actual fs allocation identity, plain Uint8Array public shape/transfer, short/growing/empty reads and unchanged codec snapshot; prior explicit host SDK fixture, no resident-memory or device claim')
     for cancel_mode in ('plain', 'jitless'):
@@ -1295,7 +1272,7 @@ def main():
                   '--node', node(), '--out', o / ('image-cancel-cache-miss-native-' + m),
                   *(['--jitless'] if m == 'jitless' else [])),
               needs=('image-attachment-' + cancel_mode,), timeout=60,
-              tests=[rt + name for name in ('image-cancel-cache-miss.py', 'image-cancel-cache-miss-native.mjs',
+              tests=[rt + name for name in ('image_payload_inputs.py', 'image-cancel-cache-miss.py', 'image-cancel-cache-miss-native.mjs',
                                             'image-cancel-cache-miss-fs.mjs', 'image-attachment-oracle.json')],
               scope='Actual missing-cache I/O, abort before its original Promise resolves, no new cancelled native encode, original reason and immediate retry; explicit libuv contention/host SDK fixtures, no time bound')
     # Optional entries that would reach a real process past the OH subprocess backend.
@@ -1378,7 +1355,9 @@ def main():
     g.node_tests('plugin-hmr-restart', [rt + 'plugin-hmr-restart.test.mjs'],
                  needs=('prepared-inputs', 'ohos-test-helpers', 'native-loader'), extra=plugin_hmr_env)
     publication = ['publication-atomic', 'publication-atomic-fuse', 'publication-ledger', 'publication-ledger-lifecycle', 'publication-capabilities']
-    lifecycle = ['lifecycle-journal', 'lifecycle-budget', 'lifecycle-tool-budgets', 'lifecycle-transport', 'lifecycle-engine', 'lifecycle-explicit-resume', 'runtime-capabilities']
+    g.node_tests('route-authentication', [rt + 'route-authentication.test.mjs'], mode='jitless',
+                 needs=('android-targets',), extra=lambda: {'DSH_PREFIX': str(prefix())})
+    lifecycle = ['lifecycle-journal', 'lifecycle-budget', 'lifecycle-tool-budgets', 'lifecycle-transport', 'lifecycle-engine', 'lifecycle-abandonment', 'lifecycle-explicit-resume', 'runtime-capabilities']
     for parking_mode in ['plain', 'jitless']:
         g.run('background-parking-' + parking_mode,
               lambda m=parking_mode: g.py(rt + 'background-parking.py', '--source', s,
@@ -1473,8 +1452,6 @@ def main():
     g.run('keyboard-geometry', lambda: g.py(rt + 'keyboard-geometry-linux.py', '--node', node(), '--typescript-prefix', p('typescript_prefix'), '--out', o / 'keyboard-geometry'),
           needs=('tools',), timeout=300, tests=[rt + 'keyboard-geometry.test.mjs', rt + 'keyboard-log.test.mjs', rt + 'entry-ability-fixture.test.mjs'],
           scope='Actual own-window geometry/diagnostics/EntryAbility with explicit Window/Flutter/clock boundaries; strict host types, not SDK or device')
-    for widget_mode in ('plain', 'jitless'):
-        g.run('companion-widget-' + widget_mode, lambda m=widget_mode: g.py(rt + 'companion-widget-linux.py', '--node', node(), '--typescript-prefix', p('typescript_prefix'), '--mode', m, '--out', o / ('companion-widget-' + m)), needs=('tools',), timeout=180, tests=[rt + 'companion-widget.test.mjs', rt + 'entry-ability-fixture.test.mjs'], scope='Actual companion widget ETS/Form data with independent OS processes and real Linux flock/atomic files; explicit FormKit boundary, no page/profile/device proof')
     channels = ['app-links-channel', 'frame-rate-channel', 'keyboard-log', 'connectivity-channel', 'notify-channel', 'paste-channel', 'voice-stop-control', 'liveview-fallback', 'files-media-channel', 'usage-channel', 'launch-channel', 'launcher-icon-channel', 'shortcuts-channel', 'entry-ability-fixture']
     g.node_tests('ets-channels', [rt + n + '.test.mjs' for n in channels], needs=('native-opener-build',), extra=lambda: {'OHOS_USER_FILE_ADDON': str(o / 'user-file-access.node')}, timeout=240)
     def embedding_package(_):
@@ -1579,26 +1556,25 @@ def main():
           ['host-speech-tests.dart', 'host-lifecycle-tests.dart', 'host-http-tests.dart', 'host-preview-tests.dart',
            'host-compat-tests.dart', 'host-route-tests.dart', 'host-system-tests.dart', 'host-native-integration.dart']],
           scope='Actual Dart upper/HTTP + fixed main speech.js + frozen 1216 ETS; explicit framework, local provider and AudioRenderer OS boundaries; no Flutter engine, SDK, device, UI enablement or paid API claim')
-    g.run('companion-tts-preview-dart', lambda: g.flutter('test', '--no-pub', '--reporter', 'json', '--concurrency=1',
-          '../runtime/tests/ohos/companion-external-data_test.dart',
-          '../runtime/tests/ohos/system-tts-preview-data_test.dart', 'test/companion/companion_voice_test.dart',
-          'test/companion/companion_voice_source_test.dart', 'test/speech/speech_out_test.dart',
+    g.run('speech-output-preview-dart', lambda: g.flutter('test', '--no-pub', '--reporter', 'json', '--concurrency=1',
+          '../runtime/tests/ohos/speech-external-data_test.dart', '../runtime/tests/ohos/system-tts-preview-data_test.dart',
+          'test/speech/voice_output_test.dart', 'test/speech/speech_out_test.dart',
           'test/speech/voice_call_test.dart', 'test/settings/voice_settings_test.dart'),
           cwd=g.flutter_source / 'app', env=lambda: {**g.flutter_env, 'NODE': str(node()),
           'OHOS_TYPESCRIPT_PREFIX': str(p('typescript_prefix')), 'OHOS_TTS_SOURCE_ROOT': str(g.flutter_source)},
           needs=('tools', 'flutter-input-identity',), timeout=300,
-          tests=[rt + 'companion-external-data_test.dart', rt + 'companion-external-rpc.mjs',
+          tests=[rt + 'speech-external-data_test.dart', rt + 'speech-external-rpc.mjs', rt + 'speech_output_peer.dart',
                  rt + 'system-tts-preview-data_test.dart', rt + 'system-tts-preview-rpc.mjs',
-                 'app/test/companion/companion_voice_test.dart', 'app/test/companion/companion_voice_source_test.dart',
-                 'app/test/speech/speech_out_test.dart', 'app/test/speech/voice_call_test.dart',
-                 'app/test/settings/voice_settings_test.dart'],
-          scope='Actual Flutter ordinary OH companion external preflight, preserved per-id system fallback and preview cancellation; finite loopback/RPC to actual ETS with explicit HMS/audio boundaries; Android/default data controls; no SDK/device or paid API claim')
-    # Only the app's own files: from app/ the analyzer can't resolve package:dsh_app in
-    # runtime/tests; `flutter test` above compiles those tests against the app.
-    g.run('companion-tts-preview-dart-analyze', lambda: g.flutter('analyze', '--no-pub', 'lib/companion/companion_voice.dart'),
+                 'app/test/speech/voice_output_test.dart', 'app/test/speech/speech_out_test.dart',
+                 'app/test/speech/voice_call_test.dart', 'app/test/settings/voice_settings_test.dart'],
+          scope='OH encoded audio rejection, system TTS completion/cancellation and DeepSeek PCM; Android/default fallback controls; finite loopback/RPC to ETS with explicit audio boundaries, no device or paid API claim')
+    # From app/ the analyzer can resolve the production libraries; the preceding
+    # Flutter test checks the runtime consumers against those same libraries.
+    g.run('speech-output-preview-dart-analyze', lambda: g.flutter('analyze', '--no-pub',
+          'lib/speech/speaker.dart', 'lib/speech/voice_source.dart', 'lib/speech/speech_out.dart'),
           cwd=g.flutter_source / 'app', env=g.flutter_env, needs=('flutter-input-identity',), timeout=180,
-          tests=['app/lib/companion/companion_voice.dart', rt + 'companion-external-data_test.dart', rt + 'system-tts-preview-data_test.dart'],
-          scope='Actual Flutter analyzer for OH companion preflight/cancellation data and finite consumer tests; no UI or Native edits')
+          tests=['app/lib/speech/speaker.dart', 'app/lib/speech/voice_source.dart', 'app/lib/speech/speech_out.dart'],
+          scope='Flutter analyzer for the shared speech output and OH preview libraries')
     g.run('call-route-dart', lambda: g.flutter('test', '--no-pub', '--reporter', 'json', '--concurrency=1',
           '../runtime/tests/ohos/audio-route-data_test.dart', '../runtime/tests/ohos/call-start-mute-data_test.dart',
           '../runtime/tests/ohos/call-start-mute-integration_test.dart', '../runtime/tests/ohos/call-start-pause-integration_test.dart',
@@ -1679,7 +1655,6 @@ def main():
           cwd=g.flutter_source / 'app', env=g.flutter_env, needs=('flutter-input-identity',), timeout=180,
           scope='Real Flutter analyzer for the three changed diagnostic data/protocol files')
     g.run('flutter-picture-shortcut-data', lambda: g.flutter('test', '--no-pub', '--reporter', 'json', '../runtime/tests/ohos/picture_shortcut_data_test.dart'), cwd=g.flutter_source / 'app', env=g.flutter_env, needs=('flutter-input-identity',), timeout=120, tests=[rt + 'picture_shortcut_data_test.dart'], scope='Actual unchanged Dart picture-shortcut consumer and channel serialization; explicit native boundary, no UI enablement or phone result')
-    g.run('flutter-companion-widget-data', lambda: g.flutter('test', '--no-pub', '--reporter', 'json', '../runtime/tests/ohos/companion_widget_data_test.dart'), cwd=g.flutter_source / 'app', env=g.flutter_env, needs=('flutter-input-identity',), timeout=120, tests=[rt + 'companion_widget_data_test.dart'], scope='Actual unchanged companion widget Dart consumer and channel serialization; no desktop UI/registration proof')
     g.run('flutter-clipboard-consumer', lambda: g.flutter('test', '--no-pub', '--reporter', 'json', 'test/runtime/ohos_clipboard_consumer_test.dart'), cwd=g.flutter_source / 'app',
           env={**g.flutter_env, 'OHOS_CLIPBOARD_WIRE': str(o / 'clipboard-settlement/after-observations.json')}, needs=('flutter-input-identity', 'clipboard-settlement'), timeout=120,
           tests=['app/test/runtime/ohos_clipboard_consumer_test.dart'], scope='Actual HAR replies consumed by Flutter Clipboard, ApiKeyPage and EditableText; not device clipboard permission')

@@ -4,9 +4,10 @@
 // The state layer (lib/state/workshop_*.dart) only hands out codes; every
 // sentence a page shows comes from here, so one code reads the same on every
 // page. A code this file doesn't know gets the generic line, never a guess
-// from its name (docs/design/workshop-app.md).
+// from its name (docs/design/workshop.md).
 
 import '../../l10n/l10n.dart';
+import '../../state/workshop_catalog_state.dart' show workshopCategoryLabelForL10n;
 import '../../workshop/workshop_models.dart';
 
 /// What [code] means, in a sentence. Null in, null out.
@@ -21,8 +22,7 @@ String workshopErrorLine(L10n l10n, String code) => switch (code) {
   'workshop_storage_unavailable' ||
   'workshop_state_invalid' ||
   'workshop_state_conflict' ||
-  'workshop_capacity' ||
-  'workshop_moc_policy_unavailable' => l10n.workshopErrorServer,
+  'workshop_capacity' => l10n.workshopErrorServer,
   'workshop_rate_limited' => l10n.workshopErrorRateLimited,
   'workshop_bad_response' ||
   'workshop_bad_catalog' ||
@@ -34,14 +34,11 @@ String workshopErrorLine(L10n l10n, String code) => switch (code) {
   'workshop_version_withdrawn' || 'workshop_version_rewritten' => l10n.workshopErrorWithdrawn,
   'workshop_min_app' || 'workshop_app_version_unknown' || 'workshop_app_too_old' => l10n.workshopErrorMinApp,
   'workshop_unsupported_kind' => l10n.workshopErrorUnsupported,
-  'workshop_companion_disabled' => l10n.workshopErrorCompanionOff,
   'workshop_upload_disabled' => l10n.workshopErrorUploadOff,
   'workshop_no_space' => l10n.workshopErrorNoSpace,
   'workshop_storage' || 'workshop_cache_storage' || 'workshop_export_exists' => l10n.workshopErrorStorage,
   'workshop_size_mismatch' || 'workshop_sha_mismatch' => l10n.workshopErrorIntegrity,
   'workshop_downgrade' => l10n.workshopErrorDowngrade,
-  'workshop_runtime_missing' => '${l10n.companionPackNoRuntime} ${l10n.companionTitle} › ${l10n.companionSetupImport}',
-  'workshop_readers_busy' => l10n.workshopErrorReadersBusy,
   'workshop_install_record' || 'workshop_install_conflict' => l10n.workshopErrorInstallRecord,
   'workshop_other_origin' => l10n.workshopErrorOtherOrigin,
   'workshop_account_auth_required' || 'workshop_account_auth_invalid' || 'workshop_profile_required' => l10n.workshopErrorSignIn,
@@ -59,7 +56,7 @@ String workshopErrorLine(L10n l10n, String code) => switch (code) {
   _ => l10n.workshopErrorWithCode(code.startsWith('workshop_') ? code.substring('workshop_'.length) : code),
 };
 
-final _packCode = RegExp(r'^workshop_(?:companion|pet|theme|png|sheet|pack|zip|archive|moc)_');
+final _packCode = RegExp(r'^workshop_(?:pet|theme|png|sheet|pack|zip|archive)_');
 
 /// As [workshopErrorLine] for an exception: a write whose result is unknown
 /// says so, whatever its code, because retrying it could do the thing twice.
@@ -76,13 +73,15 @@ String workshopTitleOf(WorkshopMetadata metadata, String languageCode) {
   return metadata.id;
 }
 
-/// 「像素宠物」 / 「伙伴」; an unknown kind shows as written.
+/// 「像素宠物」 / 「主题包」; an unknown kind shows as written.
 String workshopKindText(L10n l10n, String kind) => switch (kind) {
   'pet' => l10n.workshopKindPet,
-  'companion' => l10n.workshopKindCompanion,
-  'theme' => AppLocale.isEnglish ? 'Theme' : '主题包',
+  'theme' => l10n.workshopKindTheme,
   _ => kind,
 };
+
+/// Localized display label for a controlled Workshop category ID.
+String workshopCategoryText(L10n l10n, String category) => workshopCategoryLabelForL10n(l10n, category);
 
 /// The address as the person would recognise it: the host, with its port
 /// when it has one. An IPv6 host keeps its brackets, so the port cannot be

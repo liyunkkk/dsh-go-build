@@ -21,6 +21,7 @@ import '../state/notify_state.dart' show FlagController, appForegroundProvider, 
 import '../state/run_activity.dart';
 import '../state/run_pulse.dart';
 import '../state/session_attention_state.dart';
+import '../state/slim_mode_state.dart';
 import 'overlay_channel.dart' show petOverlayChannelProvider;
 import 'pet_mood.dart';
 import 'pet_overlay_actions.dart';
@@ -132,8 +133,10 @@ class UserPetsController extends AsyncNotifier<List<PetPack>> {
 
 final userPetsProvider = AsyncNotifierProvider<UserPetsController, List<PetPack>>(UserPetsController.new);
 
-/// The chosen pack; null for none (or while it loads, or when it is broken).
+/// The chosen pack; null for none (or while it loads, or when it is broken,
+/// or put away by 精简模式).
 final currentPetPackProvider = Provider<PetPack?>((ref) {
+  if (!ref.watch(slimModeProvider.select((s) => s.shows(SlimFeature.pets)))) return null;
   final id = ref.watch(petPrefsProvider.select((p) => p.packId));
   if (id == noPetId) return null;
   return ref.watch(petPackProvider(id)).value;
@@ -144,14 +147,6 @@ final currentPetPackProvider = Provider<PetPack?>((ref) {
 /// Where `ChatAlertsController` hands every alert, for the pet.
 class PetEventBus {
   final _events = StreamController<PetEvent>.broadcast(sync: true);
-  final _companionSignals = StreamController<CompanionAlertDelivery>.broadcast(sync: true);
-
-  /// Independent metadata lane; it never calls old PetEvent text handlers.
-  Stream<CompanionAlertDelivery> get companionSignals => _companionSignals.stream;
-  void companionSignal(CompanionAlertDelivery delivery) {
-    if (!_companionSignals.isClosed && delivery.current) _companionSignals.add(delivery);
-  }
-
   Stream<PetEvent> get events => _events.stream;
 
   /// One alert. [bubble]: it may raise a bubble (it went to the pet or to the
@@ -202,7 +197,6 @@ class PetEventBus {
 
   void dispose() {
     unawaited(_events.close());
-    unawaited(_companionSignals.close());
   }
 }
 

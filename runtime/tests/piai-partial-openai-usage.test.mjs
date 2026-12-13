@@ -4,7 +4,40 @@ import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { piAiSse } from './fixtures/companion-auxiliary-source.mjs';
+
+function piAiSse(api, { incomplete = false,
+  completionUsage = { prompt_tokens: 4, completion_tokens: 2, total_tokens: 6, prompt_tokens_details: { cached_tokens: 0 } } } = {}) {
+  const text = 'PI_AI_SOURCE_REPLY', model = 'chosen-piai-model';
+  let events;
+  if (api === 'openai-completions') {
+    const frame = { id: 'synthetic-completion', object: 'chat.completion.chunk', created: 0, model };
+    events = [{ ...frame, choices: [{ index: 0, delta: { role: 'assistant', content: text }, finish_reason: null }] },
+      ...incomplete ? [] : [{ ...frame, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        ...completionUsage === null ? {} : { usage: completionUsage } }]];
+  } else if (api === 'openai-responses') {
+    const item = { type: 'message', id: 'synthetic-message', role: 'assistant', status: 'completed',
+      content: [{ type: 'output_text', text, annotations: [] }] };
+    events = [{ type: 'response.created', response: { id: 'synthetic-response', model, status: 'in_progress' } },
+      { type: 'response.output_item.added', output_index: 0, item: { ...item, content: [] } },
+      { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: text },
+      { type: 'response.output_item.done', output_index: 0, item },
+      ...incomplete ? [] : [{ type: 'response.completed', response: { id: 'synthetic-response', model, status: 'completed',
+        output: [item], usage: { input_tokens: 4, output_tokens: 2, total_tokens: 6, input_tokens_details: { cached_tokens: 0 } } } }]];
+  } else {
+    assert.equal(api, 'anthropic-messages');
+    events = [{ type: 'message_start', message: { id: 'synthetic-message', type: 'message', role: 'assistant', model,
+      content: [], stop_reason: null, stop_sequence: null,
+      usage: { input_tokens: 4, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } },
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 2 } },
+      ...incomplete ? [] : [{ type: 'message_stop' }]];
+  }
+  return new Response(events.map(event => `${event.type ? `event: ${event.type}\n` : ''}data: ${JSON.stringify(event)}\n\n`).join('') +
+    (api === 'openai-completions' && !incomplete ? 'data: [DONE]\n\n' : ''),
+    { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
 
 const prefix = process.env.DSH_TEST_PREFIX ?? process.env.DSH_PREFIX;
 for (const api of ['openai-completions', 'openai-responses']) {
@@ -57,6 +90,53 @@ for (const api of ['openai-completions', 'openai-responses']) {
     });
   });
 }
+
+test('Responses terminal-only recovery accepts plain text parts without interpreting other output', { skip: !prefix }, async t => {
+  const { streamSimple } = await import(pathToFileURL(resolve(prefix,
+    'node_modules/@earendil-works/pi-ai/dist/api/openai-responses.js')));
+  const model = { id: 'fixture-model', name: 'fixture', api: 'openai-responses', provider: 'fixture',
+    baseUrl: 'https://synthetic.invalid/v1', input: ['text'], contextWindow: 8192, maxTokens: 128,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+  const context = { messages: [{ role: 'user', content: 'Capture only.', timestamp: 1 }] };
+  const item = { type: 'message', id: 'message-one', role: 'assistant', status: 'completed', phase: 'final_answer',
+    content: [{ type: 'output_text', text: 'A', annotations: [] }] };
+  const start = { type: 'response.created', sequence_number: 0,
+    response: { object: 'response', id: 'one', status: 'in_progress', output: [] } };
+  const final = output => ({ type: 'response.completed', sequence_number: 1,
+    response: { object: 'response', id: 'one', status: 'completed', output, usage: { input_tokens: 4, output_tokens: 2 } } });
+  const run = async rows => {
+    const wire = rows.map(row => `data: ${JSON.stringify(row)}\n\n`).join('');
+    const stream = streamSimple(model, context, { apiKey: 'synthetic', maxRetries: 0,
+      fetch: async () => new Response(wire, { headers: { 'content-type': 'text/event-stream' } }) });
+    const deltas = [];
+    for await (const event of stream) if (event.type === 'text_delta') deltas.push(event.delta);
+    return { reply: await stream.result(), text: deltas.join('') };
+  };
+  for (const [name, output, expected] of [
+    ['one plain part', [item], 'A'],
+    ['multiple plain parts', [{ ...item, content: [...item.content, { type: 'output_text', text: 'B', logprobs: [] }] }], 'AB'],
+    ['empty parts do not split the answer', [{ ...item, content: [{ type: 'output_text', text: '' }, ...item.content] }], 'A'],
+    ['refusal is not a text recovery candidate', [{ ...item, content: [{ type: 'refusal', refusal: 'No' }] }], ''],
+    ['annotations are not discarded', [{ ...item, content: [{ ...item.content[0], annotations: [{ type: 'url_citation' }] }] }], ''],
+    ['unknown part data is not discarded', [{ ...item, content: [{ ...item.content[0], future: 'payload' }] }], ''],
+    ['unknown item data is not discarded', [{ ...item, future: 'payload' }], ''],
+    ['commentary phase is not a final answer', [{ ...item, phase: 'commentary' }], ''],
+    ['multiple output items are not flattened', [item, { ...item, id: 'message-two' }], ''],
+  ]) await t.test(name, async () => {
+    const result = await run([start, final(output)]);
+    assert.equal(result.reply.stopReason, 'stop', result.reply.errorMessage);
+    assert.equal(result.text, expected);
+    assert.deepEqual(result.reply.content.filter(block => block.type === 'text').map(block => block.text), expected ? [expected] : []);
+  });
+  await t.test('pi-ai 1.9 reasoning-removal diagnostics survive the new terminal path', async () => {
+    const completed = final([item]);
+    const removal = { type: 'reasoning', id: 'reasoning-one', action: 'removed', reason: 'prefix_mismatch' };
+    completed.response.input_transformations = [removal, { ...removal, reason: 'turn_boundary' }];
+    const { reply } = await run([start, completed]);
+    const diagnostic = reply.diagnostics.find(value => value.type === 'openai_input_transformations');
+    assert.deepEqual(diagnostic.details.transformations, [removal]);
+  });
+});
 
 test('OpenAI Responses retains a complete answer when the provider socket closes after its final event',
   { skip: !prefix, timeout: 15000 }, async t => {
@@ -150,13 +230,19 @@ test('Codex Responses keeps the failed response usage and its original error', {
   const apiKey = 'local.' + Buffer.from(JSON.stringify(account)).toString('base64') + '.not-a-signature';
   const { PiAiAdapter } = await import(pathToFileURL(resolve(prefix,
     'node_modules/@deepseek-ai/dsh-llm-pi-ai/lib/index.js')));
+  const { createProvider } = await import(pathToFileURL(resolve(prefix,
+    'node_modules/@earendil-works/pi-ai/dist/models.js')));
   const adapters = [];
   for (const api of ['azure-openai-responses', 'openai-codex-responses']) {
     const sdk = await import(pathToFileURL(resolve(prefix, 'node_modules/@earendil-works/pi-ai/dist/api/' + api + '.js')));
-    const profiles = new Map([['local', { modelErrors: new Map(), configuredMaxTokens: new Map(), streamIdleTimeoutMs: 5000 }]]);
-    const adapter = new PiAiAdapter({ profiles: () => profiles, resolveApiKey: async () => apiKey });
-    adapter.snapshot = { profiles, models: { getModel: () => ({ ...model, api }),
-      streamSimple: (model, context, options) => sdk.streamSimple(model, context, { ...options, transport: 'sse', azureBaseUrl: baseUrl }) } };
+    const transport = (model, context, options) => sdk.streamSimple(model, context,
+      { ...options, transport: 'sse', azureBaseUrl: baseUrl });
+    const piProvider = createProvider({ id: 'local', models: [{ ...model, api }],
+      auth: { apiKey: { name: 'Synthetic fixture', resolve: async () => ({ auth: { apiKey }, source: 'fixture' }) } },
+      api: { stream: transport, streamSimple: transport },
+    });
+    const profiles = new Map([['local', { piProvider, modelErrors: new Map(), configuredMaxTokens: new Map(), streamIdleTimeoutMs: 5000 }]]);
+    const adapter = new PiAiAdapter({ profiles: () => profiles, resolveApiKey: async () => apiKey, auth: {} });
     adapters.push(adapter);
   }
   const bill = { input_tokens: 18, input_tokens_details: { cached_tokens: 3 }, output_tokens: 7, total_tokens: 25 };

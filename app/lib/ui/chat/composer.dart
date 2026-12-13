@@ -24,6 +24,7 @@ import '../pets/pet_perch.dart';
 import '../settings/voice_settings_page.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'fullscreen_draft.dart';
 import 'voice/voice_controller.dart';
 import 'voice/voice_widgets.dart';
 import 'widgets/quote_chip.dart' show ClosingTrayChild;
@@ -37,13 +38,15 @@ const _lineHeight = 1.45;
 /// 圆角 28 = 键半径 20 + 8,圆键与胶囊两端同心;文字在 40 高里居中。
 /// 多行时键贴底,底边和侧边仍是 8。
 ///
-/// 语音([voice]):草稿为空时发送键是麦克风(和 ＋ 键同样的淡底圆);
+/// 语音([voice]):空输入框按住说、松手停;有草稿时麦克风移到发送键旁。
 /// 听写时 ＋ 换成 ✕(取消)、发送键换成主色的停止键,中间文字处显示
-/// 识别结果,停止键左边是音量条。四颗键始终同一位置、同一尺寸。
+/// 识别结果,停止键左边是音量条。
 class Composer extends StatefulWidget {
   const Composer({
     super.key,
     this.footer,
+    this.fullscreen = false,
+    this.onFullscreenChanged,
     this.keyboardInset = 0,
     required this.controller,
     required this.connected,
@@ -69,13 +72,15 @@ class Composer extends StatefulWidget {
     this.onContentInserted,
     this.maxLines = 6,
     this.hardwareEnterSends = false,
-    this.sendWhenEmpty = false,
-    this.emptySendLabel,
     this.sendSound = true,
-  });
+  }) : assert(!fullscreen || onFullscreenChanged != null);
 
   final TextEditingController controller;
   final FocusNode? focusNode;
+
+  /// The main conversation can move its field out of the bottom dock.
+  final bool fullscreen;
+  final ValueChanged<bool>? onFullscreenChanged;
 
   /// The text field and its attached controls share this tap region.
   final Object groupId;
@@ -143,12 +148,6 @@ class Composer extends StatefulWidget {
 
   /// Opt-in physical Enter-to-send; never changes the software IME action.
   final bool hardwareEnterSends;
-
-  /// An empty box sends too (the tavern: the character speaks next). The key
-  /// is drawn quietly then, and labelled [emptySendLabel]; the mic, when
-  /// there is one, still comes first.
-  final bool sendWhenEmpty;
-  final String? emptySendLabel;
 
   /// The send key plays the send sound with its haptic. Off where the page plays it itself, only
   /// once something really goes (the work chat: not for a slash command or an @ pick).
@@ -291,7 +290,7 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
   }
 
   void _syncOpen({bool canMeasure = false, bool fromDraft = false}) {
-    if (!mounted || widget.footer == null) return;
+    if (!mounted || widget.footer == null || widget.fullscreen) return;
     // A page or sheet over it (the model sheet) takes the focus and the keyboard for a
     // moment: they come back with it, and the composer waits as it is.
     if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
@@ -365,6 +364,12 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
     }
     final keys = HardwareKeyboard.instance;
     final key = event.logicalKey;
+    // Enter is always for editing here. Esc closes instead of stopping the turn.
+    if (widget.fullscreen) {
+      if (key != LogicalKeyboardKey.escape) return KeyEventResult.ignored;
+      if (event is KeyDownEvent) widget.onFullscreenChanged!(false);
+      return KeyEventResult.handled;
+    }
     if (key != LogicalKeyboardKey.escape) _lastEscape = null;
     final sendEnter =
         keys.isControlPressed ||
@@ -372,7 +377,7 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
         (widget.hardwareEnterSends && !keys.isShiftPressed && !keys.isAltPressed);
     if (sendEnter && (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter)) {
       if (event is KeyRepeatEvent) return KeyEventResult.handled;
-      final draft = widget.controller.text.trim().isNotEmpty || widget.hasAttachments || widget.sendWhenEmpty;
+      final draft = widget.controller.text.trim().isNotEmpty || widget.hasAttachments;
       final dictating = widget.voice?.active ?? false;
       if (draft && widget.connected && !widget.busy && !dictating) _send();
       return KeyEventResult.handled;
@@ -412,6 +417,7 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
       _draftChanged();
     }
     if (oldWidget.sessionReady != widget.sessionReady ||
+        oldWidget.fullscreen != widget.fullscreen ||
         oldWidget.connected != widget.connected ||
         oldWidget.running != widget.running ||
         oldWidget.controller != widget.controller ||
@@ -425,7 +431,15 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
       widget.focusNode?.addListener(_focusChanged);
     }
     if (oldWidget.keyboardInset != widget.keyboardInset) _keyboardMoved(oldWidget.keyboardInset);
-    if ((oldWidget.footer == null) != (widget.footer == null)) {
+    if (oldWidget.fullscreen != widget.fullscreen) {
+      // Resizing a long draft changes the visible lines without a selection event.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !widget.controller.selection.isValid) return;
+        final editor = widget.focusNode?.context?.findAncestorStateOfType<EditableTextState>();
+        editor?.bringIntoView(widget.controller.selection.extent);
+      });
+    }
+    if ((oldWidget.footer == null) != (widget.footer == null) || (oldWidget.fullscreen && !widget.fullscreen)) {
       if (widget.footer == null) _restWidth = null;
       WidgetsBinding.instance.addPostFrameCallback((_) => _syncOpen(canMeasure: true));
     } else if (oldWidget.maxLines != widget.maxLines && widget.footer != null && !_typing) {
@@ -475,12 +489,12 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
       );
   }
 
-  void _startVoice() {
+  void _startVoice({bool hold = false}) {
     final voice = widget.voice;
     if (voice == null) return;
     // Dictation shows the text in the field; the keyboard only covers it.
     (widget.focusNode ?? FocusManager.instance.primaryFocus)?.unfocus();
-    voice.start();
+    unawaited(voice.start(hold: hold));
   }
 
   @override
@@ -509,14 +523,15 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
           // Its surrounding controls only need the draft's empty/nonempty edge.
           listenable: Listenable.merge([_draftEmpty, ?voice]),
           builder: (context, _) {
+            final fullscreen = widget.fullscreen;
             final phase = voice?.phase ?? VoicePhase.idle;
             final dictating = phase == VoicePhase.listening || phase == VoicePhase.transcribing;
             final empty = _draftEmpty.value && !widget.hasAttachments;
             final showStop = widget.running && empty && !dictating;
-            final showMic = !dictating && !showStop && empty && !widget.busy && (voice?.available ?? false);
+            final micAvailable = !dictating && !showStop && !widget.busy && (voice?.available ?? false);
+            final showMic = micAvailable && empty;
             final enabled =
-                !widget.busy && widget.connected && widget.sessionReady && (showStop || !empty || widget.sendWhenEmpty);
-            final emptySend = empty && widget.sendWhenEmpty && !showStop && !showMic && !dictating;
+                !widget.busy && widget.connected && widget.sessionReady && (showStop || !empty);
             final waiting = widget.waiting || widget.waitHint != null;
             final hint = switch (phase) {
               VoicePhase.listening => l10n.chatListeningEllipsis,
@@ -553,6 +568,8 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
                 (showStop && widget.stopping) ||
                 phase == VoicePhase.transcribing ||
                 phase == VoicePhase.starting;
+            // Keep the same recognizer until release, even after partial text arrives.
+            final holdTarget = voice?.holding == true || (_draftEmpty.value && micAvailable && !keyBusy);
 
             final leadingKey = leading == null
                 ? null
@@ -575,50 +592,63 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
               child: Focus(
                 canRequestFocus: false,
                 skipTraversal: true,
-                onKeyEvent: widget.onKeyEvent,
-                child: TextField(
-                  groupId: widget.groupId,
-                  controller: widget.controller,
-                  focusNode: widget.focusNode,
-                  contentInsertionConfiguration: switch (widget.onContentInserted) {
-                    final onInserted? => ContentInsertionConfiguration(
-                      onContentInserted: onInserted,
-                      allowedMimeTypes: const ['image/png', 'image/jpeg', 'image/gif', 'image/webp'],
+                onKeyEvent: fullscreen ? null : widget.onKeyEvent,
+                child: VoicePressTarget(
+                  onStart: holdTarget && !fullscreen ? () => _startVoice(hold: true) : null,
+                  onEnd: (interrupted) => voice?.releaseHold(interrupted: interrupted),
+                  child: TextField(
+                    groupId: widget.groupId,
+                    controller: widget.controller,
+                    focusNode: widget.focusNode,
+                    contentInsertionConfiguration: switch (widget.onContentInserted) {
+                      final onInserted? => ContentInsertionConfiguration(
+                        onContentInserted: onInserted,
+                        allowedMimeTypes: const ['image/png', 'image/jpeg', 'image/gif', 'image/webp'],
+                      ),
+                      null => null,
+                    },
+                    readOnly: dictating || phase == VoicePhase.starting,
+                    expands: fullscreen,
+                    minLines: fullscreen ? null : 1,
+                    maxLines: fullscreen ? null : widget.maxLines,
+                    textAlignVertical: fullscreen ? TextAlignVertical.top : null,
+                    keyboardType: TextInputType.multiline,
+                    textInputAction: TextInputAction.newline,
+                    textCapitalization: TextCapitalization.sentences,
+                    style: textStyle,
+                    cursorColor: theme.colorScheme.primary,
+                    decoration: InputDecoration(
+                      hintText: fullscreen ? l10n.chatComposerHint : hint,
+                      hintMaxLines: 1,
+                      hintStyle: theme.textTheme.bodyLarge?.copyWith(
+                        fontSize: _fontSize,
+                        color: dsh.textTertiary,
+                        height: 1.45,
+                      ),
+                      filled: false,
+                      isDense: true,
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      disabledBorder: InputBorder.none,
+                      contentPadding: EdgeInsets.symmetric(vertical: textPad),
                     ),
-                    null => null,
-                  },
-                  readOnly: dictating || phase == VoicePhase.starting,
-                  minLines: 1,
-                  maxLines: widget.maxLines,
-                  keyboardType: TextInputType.multiline,
-                  textInputAction: TextInputAction.newline,
-                  textCapitalization: TextCapitalization.sentences,
-                  style: textStyle,
-                  cursorColor: theme.colorScheme.primary,
-                  decoration: InputDecoration(
-                    hintText: hint,
-                    hintMaxLines: 1,
-                    hintStyle: theme.textTheme.bodyLarge?.copyWith(
-                      fontSize: _fontSize,
-                      color: dsh.textTertiary,
-                      height: 1.45,
-                    ),
-                    filled: false,
-                    isDense: true,
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                    disabledBorder: InputBorder.none,
-                    contentPadding: EdgeInsets.symmetric(vertical: textPad),
                   ),
                 ),
               ),
             );
+            if (fullscreen) {
+              // Reparent the keyed editor in this frame: no second input connection or draft.
+              return FullscreenDraft(
+                groupId: widget.groupId,
+                onDone: () => widget.onFullscreenChanged!(false),
+                child: field,
+              );
+            }
             final sendKey = _SendButton(
               mode: mode,
               busy: keyBusy,
-              quiet: (showStop && waiting && !widget.stopping) || emptySend,
-              sendLabel: emptySend ? widget.emptySendLabel : null,
+              quiet: showStop && waiting && !widget.stopping,
               enabled: switch (mode) {
                 _KeyMode.mic => true,
                 _KeyMode.stopVoice => phase == VoicePhase.listening,
@@ -660,6 +690,15 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
                       ),
               ),
             );
+            final actions = <Widget>[
+              accessorySlot,
+              if (micAvailable && !empty && !keyBusy)
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(end: _keyGap),
+                  child: _SendButton(mode: _KeyMode.mic, busy: false, enabled: true, onTap: _startVoice),
+                ),
+              sendKey,
+            ];
             final row = footer == null
                 ? Row(
                     crossAxisAlignment: CrossAxisAlignment.end,
@@ -667,8 +706,7 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
                       if (leadingKey != null) ...[leadingKey, const SizedBox(width: 8)],
                       Expanded(child: field),
                       const SizedBox(width: 8),
-                      accessorySlot,
-                      sendKey,
+                      ...actions,
                     ],
                   )
                 : _ComposerRows(
@@ -697,13 +735,7 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
                     // what keeps the gaps around it even.
                     trailing: SizedBox(
                       height: _keySize,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          accessorySlot,
-                          sendKey,
-                        ],
-                      ),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: actions),
                     ),
                   );
             if (widget.modeLabel case final label?) _lastModeLabel = label;
@@ -773,9 +805,8 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
                                 ? buildVoiceBeam(closedBeamRadius)
                                 : AnimatedBuilder(
                                     animation: _open,
-                                    builder: (_, _) => buildVoiceBeam(
-                                      ui.lerpDouble(closedBeamRadius, openedBeamRadius, _open.value)!,
-                                    ),
+                                    builder: (_, _) =>
+                                        buildVoiceBeam(ui.lerpDouble(closedBeamRadius, openedBeamRadius, _open.value)!),
                                   ),
                           ),
                         ),
@@ -1040,13 +1071,11 @@ class _SendButton extends StatefulWidget {
     required this.onTap,
     this.onLongPress,
     this.quiet = false,
-    this.sendLabel,
   });
 
   final _KeyMode mode;
 
   /// In place of 发送, for what sending does just now.
-  final String? sendLabel;
 
   /// Drawn like the mic key (something else on screen is primary).
   final bool quiet;
@@ -1106,7 +1135,7 @@ class _SendButtonState extends State<_SendButton> {
         : BorderSide.none;
     final keyShape = themeStyle.keyShape;
     final (icon, size, label) = switch (mode) {
-      _KeyMode.send => (AppIcons.send, 20.0, widget.sendLabel ?? l10n.commonSend),
+      _KeyMode.send => (AppIcons.send, 20.0, l10n.commonSend),
       _KeyMode.stopRun => (AppIcons.stopGenerating, 18.0, l10n.chatStopGenerating),
       _KeyMode.mic => (AppIcons.voice, 20.0, l10n.chatVoiceInput),
       _KeyMode.stopVoice => (AppIcons.stopGenerating, 18.0, l10n.chatStopVoiceInput),

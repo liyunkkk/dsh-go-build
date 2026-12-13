@@ -8,7 +8,7 @@ import {test} from 'node:test';
 import {apply} from '../bridge/dsh-go-bridge/lib/index.js';
 import {withSources} from './plugin-config-source-fixture.mjs';
 
-async function fixture(t, {connection = true, guardRoutes = false, rejection, graph, entries} = {}) {
+async function fixture(t, {connection = true, guardRoutes = false, rejection, graph, entries, admit = false} = {}) {
   const dispose = [];
   const editor = {canWrite: () => true, entries: () => entries};
   const webServer = {
@@ -26,7 +26,9 @@ async function fixture(t, {connection = true, guardRoutes = false, rejection, gr
   const ctx = {
     webServer, logger: {warn() {}}, on() {}, provide() {},
     get(name) {
-      if (name === 'connection' && connection) return {requestRejection: () => rejection};
+      if (name === 'connection' && connection) return admit
+        ? {admit: () => rejection === undefined ? {peer: {principal: {kind: 'owner'}}} : {rejection}}
+        : {requestRejection: () => rejection};
       if (name === 'clientModules' && graph) return {graph};
       if (name === 'configEditor' && entries) return editor;
       if (name === 'loader' && entries) return {entries: () => entries};
@@ -217,8 +219,7 @@ test('capabilities advertise implemented families independently of service avail
   assert.equal(response.status, 200);
   assert.deepEqual(response.body, {v: 1, bridge: version, capabilities: [
     'inventory', 'occupancy', 'native-ui', 'native-stream', 'native-media', 'native-files',
-    'plugin-config', 'session-deletion', 'companion', 'companion-prompt-context', 'companion-recall', 'companion-signals',
-    'speech',
+    'plugin-config', 'session-deletion', 'speech',
   ]});
   assert.equal(response.headers.get('cache-control'), 'no-store');
   assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
@@ -230,6 +231,23 @@ test('capabilities advertise implemented families independently of service avail
   assert.equal(wrongMethod.body.error.code, 'method-not-allowed');
 });
 
+test('removed feature routes fall through without touching host storage or mounting services', async t => {
+  const provided = [], injections = [];
+  apply({
+    on() {}, effect() {}, provide(key) { provided.push(key); },
+    inject(deps) { injections.push(...deps); },
+    get(name) { assert.notEqual(name, 'storageDomain'); },
+  }, {persist: false});
+  assert.deepEqual(provided, ['dshGo']);
+  assert.deepEqual(injections, ['webServer']);
+  const request = await fixture(t);
+  for (const path of ['companion', 'companion/tasks', 'companion/recall', 'tavern', 'whale-island']) {
+    const result = await request(`/dsh-go/v1/${path}`, {method: 'POST'});
+    assert.equal(result.status, 404, path);
+    assert.equal(result.body.error.code, 'route-not-found', path);
+  }
+});
+
 test('capabilities HEAD returns GET metadata without a response body', async t => {
   const request = await fixture(t);
   const get = await request('/dsh-go/v1/capabilities');
@@ -239,6 +257,18 @@ test('capabilities HEAD returns GET metadata without a response body', async t =
   for (const name of ['content-type', 'content-length', 'cache-control', 'x-content-type-options']) {
     assert.equal(head.headers.get(name), get.headers.get(name), name);
   }
+});
+
+test('Connection admit authenticates bridge routes without requestRejection', async t => {
+  const request = await fixture(t, {admit: true});
+  const response = await request('/dsh-go/v1/capabilities');
+  assert.equal(response.status, 200);
+  assert.equal(response.body.v, 1);
+});
+
+for (const status of [401, 403, 503]) test(`Connection admit preserves refusal ${status}`, async t => {
+  const request = await fixture(t, {admit: true, rejection: status});
+  assert.equal((await request('/dsh-go/v1/capabilities')).status, status);
 });
 
 for (const guardRoutes of [false, true]) for (const status of [401, 403, 503]) {

@@ -74,28 +74,33 @@ class LayerPackaging(unittest.TestCase):
         for path in (self.dsh, self.bridge):
             path.parent.mkdir(parents=True)
             path.write_text('synthetic engine input')
+        (self.root / 'bridge/package.json').write_text(json.dumps({'files': ['lib/index.js']}))
+        # A previous full installation in this directory must not enter either archive.
+        self.stale = self.root / 'bridge/lib/companion/obsolete.js'
+        self.stale.parent.mkdir()
+        self.stale.write_text('old bridge module')
         self.pnpm.mkdir(parents=True)
         for name in ('pnpm.mjs', 'pnpx.mjs'):
             (self.pnpm / name).write_text('pnpm fixture')
-        self.versions = dict(runtimeVersion='layer-fixture', abi='arm64-v8a', ubuntuVersion='24.04.5',
+        self.versions = dict(runtimeVersion='layer-fixture', runtimeFlavor='work-only', abi='arm64-v8a', ubuntuVersion='24.04.5',
                              nodeVersion='24', dshVersion='test', pnpmVersion='11', prootVersion='5',
                              tallocVersion='2', androidShmemVersion='0', dshGoBridge='fixture')
         self.jni = self.root / 'jni.json'
         self.jni.write_text('{}')
 
-    def command(self, name, *, layered=True, with_python=True, compress='gz'):
+    def command(self, name, *, layered=True, with_python=True, compress='gz', abi='arm64-v8a'):
         out = self.root / name
         out.mkdir()
         command = [sys.executable, '-I', str(HERE / 'lib/rtbuild.py'), 'assemble',
-                   '--abi', 'arm64-v8a', '--base', str(self.base), '--node', str(self.node),
+                   '--abi', abi, '--base', str(self.base), '--node', str(self.node),
                    '--dsh-prefix', str(self.root / 'dsh'), '--pnpm-prefix', str(self.root / 'pnpm'),
-                   '--bridge', str(self.root / 'bridge'), '--runtime-info', json.dumps(self.versions),
+                   '--bridge', str(self.root / 'bridge'), '--runtime-info', json.dumps({**self.versions, 'abi': abi}),
                    '--report', str(out / 'report.json'), '--compress', compress, '--threads', '4']
         if with_python:
             command += ['--python', str(self.python)]
         if layered:
-            command += ['--base-out', str(out / ('base-arm64-v8a.tar.' + compress)),
-                        '--engine-out', str(out / ('engine-arm64-v8a.tar.' + compress)),
+            command += ['--base-out', str(out / (f'base-{abi}.tar.' + compress)),
+                        '--engine-out', str(out / (f'engine-{abi}.tar.' + compress)),
                         '--base-cache', str(self.root / 'cache')]
         else:
             command += ['--out', str(out / ('rootfs.tar.' + compress))]
@@ -116,6 +121,22 @@ class LayerPackaging(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads((out / 'manifest.json').read_text())
         return result
+
+    def test_work_bridge_ignores_an_old_install_in_the_source_directory(self):
+        bridge = self.root / 'dirty-bridge'
+        shutil.copytree(HERE / 'bridge/dsh-go-bridge', bridge, ignore=shutil.ignore_patterns('node_modules'))
+        def payload():
+            return {p.relative_to(bridge).as_posix() for p in rt.bridge_package_files(bridge)}
+        before = payload()
+        self.assertTrue({'lib/index.js', 'lib/native/routes.js', 'lib/session-deletion.js',
+                         'lib/plugin-config.js', 'lib/speech.js', 'cordis.patch.yml'} <= before)
+        for name in ('lib/companion/routes.js', 'lib/vendor/receipt-sheet/fflate.mjs',
+                     'node_modules/pdfjs-dist/package.json'):
+            self.assertNotIn(name, before)
+            path = bridge / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('old install')
+        self.assertEqual(payload(), before)
 
     def test_typescript_source_pruning_keeps_runtime_files_and_licenses(self):
         dropped = {'openai/src/client.ts', '@anthropic-ai/sdk/src/client.ts', '@js-temporal/polyfill/lib/instant.ts',
@@ -155,6 +176,50 @@ class LayerPackaging(unittest.TestCase):
         self.assertEqual(candidate, {path: value for path, value in original.items() if path not in removed})
         self.assertEqual((before / 'base-arm64-v8a.tar.gz').read_bytes(),
                          (after / 'base-arm64-v8a.tar.gz').read_bytes())
+
+    def test_android_packages_keep_office_and_session_locks_without_desktop_bundles(self):
+        packages = self.root / 'dsh/node_modules/@deepseek-ai'
+        common = {'node-addon-system/lib/flock.js', 'libreoffice-kit/lib/index.js',
+                  'dsh-office-kit/lib/index.js'}
+        desktop = {'dsh-cua', 'dsh-cua-animations', 'dsh-cua-bundle',
+                   'dsh-cua-mcp', 'dsh-cua-windows'}
+        paths = common | {name + '/lib/index.js' for name in desktop}
+        for cpu in ('arm64', 'x64'):
+            paths |= {f'node-addon-system-linux-{cpu}/bin/glibc/system.node',
+                      f'node-addon-system-linux-{cpu}/bin/musl/system.node',
+                      f'node-addon-system-linux-{cpu}/bin/landlock-run',
+                      f'libreoffice-kit-linux-{cpu}-glibc/bin/dsoffice',
+                      f'libreoffice-kit-linux-{cpu}-glibc/program/share/registry/main.xcd',
+                      f'libreoffice-kit-linux-{cpu}-glibc/licenses/LibreOffice-third-party.html'}
+        paths |= {'node-addon-system-darwin-arm64/bin/system.node',
+                  'libreoffice-kit-win32-x64/program/registry/main.xcd',
+                  'dsh-cua-windows/native/bin/local/config.json'}
+        for relative in paths:
+            path = packages / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(relative)
+        (packages / 'dsh-cua-macos').symlink_to('dsh-office-kit')
+        dependencies = {'@deepseek-ai/' + name: '0.3.0-rc.1' for name in desktop | {'dsh-cua-macos'}}
+        kept_dependencies = {'@deepseek-ai/dsh-office-kit': '0.3.0-rc.1'}
+        manifest = packages / 'dsh/package.json'
+        manifest.parent.mkdir()
+        manifest.write_text(json.dumps({'dependencies': {**dependencies, **kept_dependencies}}))
+        for abi, cpu in (('arm64-v8a', 'arm64'), ('x86_64', 'x64')):
+            with self.subTest(abi=abi):
+                out, _ = self.build('android-packages-' + cpu, abi=abi)
+                contents = members(out / f'engine-{abi}.tar.gz')
+                prefix = 'opt/dsh/node_modules/@deepseek-ai/'
+                retained = common | {path for path in paths if path.startswith((
+                    f'node-addon-system-linux-{cpu}/bin/glibc/',
+                    f'node-addon-system-linux-{cpu}/bin/landlock-run',
+                    f'libreoffice-kit-linux-{cpu}-glibc/'))}
+                for path in paths:
+                    self.assertEqual(prefix + path in contents, path in retained, path)
+                self.assertFalse(any(path.startswith(prefix + 'dsh-cua') for path in contents))
+                self.assertEqual(json.loads(contents[prefix + 'dsh/package.json'][3])['dependencies'],
+                                 kept_dependencies)
+                self.assertEqual(json.loads(manifest.read_text())['dependencies'],
+                                 {**dependencies, **kept_dependencies})
 
     def test_assembly_without_file_digest_keeps_archives_and_report(self):
         # Simulate the missing Python 3.11 API, not a different interpreter.
@@ -197,6 +262,11 @@ class LayerPackaging(unittest.TestCase):
         combined = {**base, **engine}
         runtime_path = 'etc/dsh-app/runtime.json'
         updated = json.loads(combined[runtime_path][3])
+        self.assertEqual(updated['runtimeFlavor'], 'work-only')
+        self.assertEqual(self.manifest(out)['runtimeFlavor'], updated['runtimeFlavor'])
+        self.assertIn('opt/dsh-go/dsh-go-bridge/lib/index.js', engine)
+        self.assertNotIn('opt/dsh-go/dsh-go-bridge/lib/companion/obsolete.js', combined)
+        self.assertNotIn(b'companion', combined['etc/dsh-app/dsh-web.patch.yml'][3])
         self.assertEqual(updated.pop('baseCompatibility'), report['baseCompatibility'])
         self.assertEqual(updated, json.loads(old[runtime_path][3]))
         self.assertEqual(combined[runtime_path][:3] + combined[runtime_path][4:],

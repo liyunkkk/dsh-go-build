@@ -328,7 +328,11 @@ export function attachPhoneSkills(ctx, bridge, renderSkillContent, guestNames = 
   ctx.on('system-prompt/assemble', async (assembly, context, next) => {
     const state = lookup(context.agent);
     if (state) {
-      state.enabled = context.toolSet?.view(context.agent).has('mcp__phone__screen') === true;
+      // 0.3 scopes registrations before either the native or PTC root presents them.
+      // PTC declares only run_code at its root, so inspect its scoped bindings too.
+      state.enabled = context.toolStep
+        ? ctx.tools.registered('mcp__phone__screen', context.agent) !== undefined
+        : context.toolSet?.view(context.agent).has('mcp__phone__screen') === true;
       if (state.enabled) {
         try {
           const catalog = await bridge.call({ op: 'catalog' });
@@ -463,17 +467,19 @@ export function attachPhoneSkills(ctx, bridge, renderSkillContent, guestNames = 
     return next();
   });
   async function draftResponse(state, run, proposal, signal) {
-    const prepared = await state.llm.prepareCompanionAuxiliaryCall(
-      { ...run.route, maxTokens: 3000 }, signal,
-      { guard: () => {
-        if (disposed || state.closed || run.adapterRevision !== adapterRevision)
-          throw new Error('PHONE_SKILLS_RETIRED');
-      },
-        observe: () => {} });
+    const checkCurrent = () => {
+      signal.throwIfAborted();
+      if (disposed || state.closed || run.adapterRevision !== adapterRevision)
+        throw new Error('PHONE_SKILLS_RETIRED');
+    };
+    checkCurrent();
+    const prepared = await state.llm.prepareCall({ ...run.route, maxTokens: 3000 }, signal);
+    checkCurrent();
     const textBlocks = new Map();
     let length = 0, completed = false;
-    for await (const chunk of prepared.stream({ system: proposal.prompt,
-      input: JSON.stringify({ goal: [...run.goals.values()].join('\n'), finalAnswer: run.finalAnswer }) })) {
+    const input = JSON.stringify({ goal: [...run.goals.values()].join('\n'), finalAnswer: run.finalAnswer });
+    for await (const chunk of prepared.stream({ ...prepared.config, signal, system: proposal.prompt,
+      tools: [], messages: [{ role: 'user', content: [{ type: 'text', text: input }] }] })) {
       signal.throwIfAborted();
       if (chunk.type === 'text-delta' || chunk.type === 'block-end' && chunk.block.type === 'text') {
         const previous = textBlocks.get(chunk.index) ?? '';

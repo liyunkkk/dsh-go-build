@@ -37,7 +37,7 @@ import '../common/status_dot.dart';
 import '../engine/file_sharing_actions.dart';
 import '../engine/root_maintenance_banner.dart';
 import '../onboarding/local_install.dart';
-import '../modes/mode_switch.dart';
+import '../../state/ui_mode_state.dart';
 import '../remote/host_status.dart';
 import '../remote/host_switcher.dart' show showHostSheet;
 import '../remote/network_details_sheet.dart' show showRemoteNetworkDetails;
@@ -50,6 +50,8 @@ import '../workspace/text_prompt.dart';
 import '../workspace/workspace_switcher.dart';
 import '../workspace/workspaces_page.dart';
 import 'adaptive/adaptive_layout.dart' show WindowClass;
+import 'account_notice_card.dart';
+import 'auto_resume_banner.dart';
 import 'drawer_top_line.dart';
 import 'drawer/drawer_actions.dart';
 import 'drawer/drawer_destination.dart';
@@ -58,6 +60,7 @@ import 'drawer/drawer_filter_bar.dart';
 import 'drawer/drawer_list.dart';
 import 'drawer/selection_bars.dart';
 import 'drawer/session_deletion.dart';
+import 'page_frame.dart' show GlassIconButton;
 import 'session_search_page.dart';
 
 export '../../state/drawer_view_state.dart' show SessionDay, sessionDayOf;
@@ -173,8 +176,14 @@ class SessionsDrawer extends ConsumerWidget {
                           child: FittedBox(fit: BoxFit.scaleDown, child: DrawerTopLine()),
                         ),
                       ),
-                      // 模式 (网页界面 is in it), quietly: the one solid element stays 新对话.
-                      const ModeKey(),
+                      GlassIconButton(
+                        key: const ValueKey('drawer-web'),
+                        icon: AppIcons.web,
+                        tooltip: context.l10n.webSwitchToWeb,
+                        size: 36,
+                        tier: GlassTier.pill,
+                        onPressed: () => unawaited(ref.read(uiModeProvider.notifier).set(UiMode.web)),
+                      ),
                       const SizedBox(width: 8),
                       // When even the lockup's room is not enough, 新对话
                       // keeps its glyph and lets its words go.
@@ -195,6 +204,14 @@ class SessionsDrawer extends ConsumerWidget {
         padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
         onDetails: () => onOpen(DrawerDestination.engine),
       ),
+      AutoResumeBanner(
+        padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+        onOpen: (id) {
+          ref.read(currentSessionProvider.notifier).select(id);
+          onClose();
+        },
+      ),
+      AccountNoticeCard(padding: const EdgeInsets.fromLTRB(10, 0, 10, 8), onLeave: onClose),
       SessionSearchBar(
         onClose: onClose,
         trailing: switcher ? null : _ViewOptionsKey(onClose: onClose, besideSearch: true),

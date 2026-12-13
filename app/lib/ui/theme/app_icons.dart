@@ -30,6 +30,9 @@ abstract final class AppIcons {
   /// 可切换的选择器:主机、工作区、余额。
   static const dropdown = DshGlyphs.caretUpDown;
   static const openExternal = DshGlyphs.arrowSquareOut;
+
+  /// 图表、函数图、表格放到全屏看。
+  static const fullscreen = DshGlyphs.scan;
   static const openLink = DshGlyphs.arrowUpRight;
   static const openWith = DshGlyphs.dotsNine;
   static const allFeatures = DshGlyphs.dotsNine;
@@ -348,6 +351,8 @@ abstract final class AppIcons {
   static const subagents = DshGlyphs.treeStructure;
   static const workflow = DshGlyphs.flowArrow;
   static const todo = DshGlyphs.listChecks;
+  /// DSH 0.3 时间线: the agent's task tree for a long task (dock bar, sheet).
+  static const timeline = DshGlyphs.treeStructure;
   static const goal = DshGlyphs.flag;
 
   /// 创意工坊: the place itself, and reporting an item there (ui/workshop).
@@ -366,8 +371,6 @@ abstract final class AppIcons {
   static const webSearch = DshGlyphs.globeHemisphereWest;
   static const webApp = DshGlyphs.globe;
 
-  /// 酒馆设置 › 省电渲染.
-  static const lowPower = DshGlyphs.batteryPlus;
   static const mention = DshGlyphs.at;
   static const translate = DshGlyphs.translate;
   static const history = DshGlyphs.clockCounterClockwise;
@@ -381,12 +384,6 @@ abstract final class AppIcons {
   static const feedback = DshGlyphs.chatCenteredDots;
   static const tool = DshGlyphs.wrench;
   static const tip = DshGlyphs.lightbulb;
-
-  /// 伙伴小屋: she now and then asks you to rest with her (companion_page.dart).
-  static const companionInvite = DshGlyphs.chatTeardropText;
-
-  /// 伙伴小屋: her words read aloud (companion_voice.dart). Not the microphone: that is the person's voice.
-  static const companionVoice = DshGlyphs.musicNote;
 
   /// 朗读: a reply read aloud (speech/read_aloud.dart); also the loudspeaker during a call.
   static const readAloud = DshGlyphs.speakerHigh;
@@ -412,15 +409,6 @@ abstract final class AppIcons {
   /// 「给 dsh-go 点个 star」: the project on GitHub (ui/star/).
   static const starProject = DshGlyphs.star;
 
-  /// 鲸屿: the little cabin a stargazer owns (ui/whale_island/).
-  static const whaleIsland = DshGlyphs.house;
-
-  /// 伙伴小屋's 门廊: neighbors, their companions' visits, her outfit card (ui/companion/social/).
-  static const porch = DshGlyphs.doorOpen;
-  static const porchActive = DshGlyphs.doorOpenFill;
-
-  /// 门廊: the postcards neighbors' companions left.
-  static const postcards = DshGlyphs.envelopeOpen;
   static const important = DshGlyphs.sealWarning;
   static const theme = DshGlyphs.palette;
   static const textSize = DshGlyphs.textAa;
@@ -435,17 +423,17 @@ abstract final class AppIcons {
   /// 设置 › 宠物.
   static const pet = DshGlyphs.smiley;
 
-  /// 模式 › 酒馆 (role play).
+  /// 精简模式's 伙伴小屋 (the mode keeps [pet]).
+  static const companionRoom = DshGlyphs.heart;
+
+  /// 精简模式: what is put away, swept aside.
+  static const slimMode = DshGlyphs.broom;
+
+  /// 精简模式 › 酒馆 (kept for the hideable-feature icons).
   static const tavern = DshGlyphs.bookOpen;
-  static const lorebook = DshGlyphs.globe;
-  static const textSpeed = DshGlyphs.cursorText;
-  static const tavernContext = DshGlyphs.clockCounterClockwise;
-  static const tavernReplyLength = DshGlyphs.textAlignLeft;
-  static const tavernTemperature = DshGlyphs.slidersHorizontal;
 
-  /// The drawer's key to 模式.
-  static const modes = DshGlyphs.stack;
-
+  /// 精简模式 › 鲸屿 (kept for the hideable-feature icons).
+  static const whaleIsland = DshGlyphs.house;
   /// 设置 › 隐私与分享.
   static const privacy = DshGlyphs.lockKey;
 
