@@ -1,0 +1,4 @@
+# Remote profiles load the bundle by name; the bundled engine loads it by path.
+- insert:
+    - id: dsh-go-bridge
+      name: dsh-go-bridge
